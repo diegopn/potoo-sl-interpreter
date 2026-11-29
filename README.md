@@ -21,7 +21,13 @@
 
 This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified.
 
-## Implemented subset
+## Original language references
+
+- [Official SL portal, Facultad Politécnica, Universidad Nacional de Asunción](https://www.cnc.una.py/sl/SL-index.html)
+- [Official SL standard functions reference](https://www.cnc.una.py/sl/SL-stdf.html)
+- [Potoo SL manual](https://diegopn.github.io/potoo-site/manual/sl/)
+
+## Supported language features
 
 - `programa`, declarations before `inicio`, and the `inicio` / `fin` program body.
 - Global and subroutine-local `const` declarations with scalar constant expressions; the predefined Boolean constants are `TRUE`, `FALSE`, `SI`, and `NO`. Writes to constants are rejected during parsing, including indirect writes through reference parameters and mutating functions.
@@ -45,11 +51,7 @@ Array bounds, invalid types, undefined names, division by zero, and execution-li
 
 See [reference coverage](REFERENCE-COVERAGE.md) for the source-by-source feature matrix.
 
-## Library use
-
-Call `parse(source)` and then `Interpreter::new(host).run(&program)`. Implement `Host` to provide input, output, positional parameters, and the `environment` operations needed by a program. `HostResponse` can return a value and values written through output parameters. The returned `Execution` contains the final variables and the number of executed statements.
-
-## Command line
+## Source example
 
 Save a minimal program in `example.sl`:
 
@@ -60,6 +62,37 @@ imprimir(42)
 fin
 ```
 
+## Development
+
+Use Rust 1.93 or later for local development. Run these commands from the repository root:
+
+```sh
+cargo fmt --all -- --check
+cargo check --locked
+cargo test --locked --all-targets
+```
+
+## License
+
+This project is licensed under [GPL-3.0-or-later](LICENSE).
+
+## Support
+
+If this project is useful to you, you can support its continued development:
+
+<p align="left">
+  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
+</p>
+
+## Project policies
+
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [GPL-3.0-or-later license](LICENSE)
+
+## Standalone command-line runner
+
 Run it from this repository or after installing the command:
 
 ```sh
@@ -69,18 +102,7 @@ potoo-sl example.sl
 
 The CLI reads a UTF-8 source file, passes trailing command-line arguments to `pcount`/`paramval`, and uses standard input/output for `leer` and `imprimir`.
 
-### Build and install from source
-
-Install Rust 1.93 or later, then build and install the CLI from this repository:
-
-```sh
-cargo build --release --locked --bin potoo-sl
-cargo install --path . --locked --bin potoo-sl
-```
-
-Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-sl example.sl`.
-
-### Install a prebuilt release
+## Install a prebuilt runner
 
 After a release is published, download `SHA256SUMS` and the archive for your platform from the [GitHub Releases page](https://github.com/diegopn/potoo-sl-interpreter/releases). The archive names are:
 
@@ -130,23 +152,17 @@ $env:Path = "$installDir;$env:Path"
 
 The Windows commands add the user-writable install directory to your user `PATH`; open a new terminal to use the command in future sessions.
 
-## Support
+## Install from source
 
-If this project is useful to you, you can support its continued development:
+Install Rust 1.93 or later, then build and install the CLI from this repository:
 
-<p align="left">
-  <a href="https://github.com/sponsors/diegopn"><img alt="Become a sponsor" src="https://img.shields.io/badge/Become_a_sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white"></a>
-</p>
+```sh
+cargo build --release --locked --bin potoo-sl
+cargo install --path . --locked --bin potoo-sl
+```
 
-## References
+Cargo installs the command in its configured binary directory, usually `~/.cargo/bin`. Ensure that directory is on `PATH`, then run `potoo-sl example.sl`.
 
-- [Official SL portal, Facultad Politécnica, Universidad Nacional de Asunción](https://www.cnc.una.py/sl/SL-index.html)
-- [Official SL standard functions reference](https://www.cnc.una.py/sl/SL-stdf.html)
-- [Potoo SL manual](https://diegopn.github.io/potoo-site/manual/sl/)
+## Use as a Rust library
 
-## Project policies
-
-- [Code of conduct](CODE_OF_CONDUCT.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [GPL-3.0-or-later license](LICENSE)
+Call `parse(source)` and then `Interpreter::new(host).run(&program)`. Implement `Host` to provide input, output, positional parameters, and the `environment` operations needed by a program. `HostResponse` can return a value and values written through output parameters. The returned `Execution` contains the final variables and the number of executed statements.
