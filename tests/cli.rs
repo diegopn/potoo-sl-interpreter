@@ -85,6 +85,16 @@ fn cli_executes_reference_feature_and_matches_exact_stdout() {
 }
 
 #[test]
+fn cli_preserves_unicode_string_search_slice_and_indexed_replacement() {
+    let output = run_source(
+        "programa cadenas\nvar\ntexto: cadena\ninicio\ntexto = \"açã🙂\"\nimprimir(pos(texto, \"ã\", 1))\nimprimir(substr(texto, 2, 2))\ntexto[2] = \"ж\"\nimprimir(texto)\nfin\n",
+        &[],
+        None,
+    );
+    assert_output(&output, "3çãaжã🙂".as_bytes());
+}
+
+#[test]
 fn cli_rejects_malformed_source_with_useful_diagnostic() {
     let output = run_source("programa sin_cuerpo\n", &[], None);
     assert_eq!(output.status.code(), Some(1));
