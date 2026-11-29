@@ -614,8 +614,8 @@ fn is_word(actual: &str, expected: &str) -> bool {
     actual == expected
 }
 
-struct Parser {
-    lines: Vec<(usize, String)>,
+struct Parser<'a> {
+    lines: &'a [(usize, String)],
     at: usize,
     variables: HashMap<String, Value>,
     constants: HashSet<String>,
@@ -642,7 +642,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
         return Err(vec![diagnostic(1, 1, "program is missing `inicio`")]);
     };
     let mut parser = Parser {
-        lines: lines.clone(),
+        lines: &lines,
         at: start + 1,
         variables: HashMap::from([
             ("TRUE".to_owned(), Value::Boolean(true)),
@@ -849,7 +849,7 @@ fn strip_line_comment(line: &str) -> String {
     line.to_owned()
 }
 
-impl Parser {
+impl Parser<'_> {
     fn declare_constant(&mut self, source: &str, line: usize) -> Result<(), Diagnostic> {
         let (name, value, type_spec) = parse_constant_declaration(
             source,
