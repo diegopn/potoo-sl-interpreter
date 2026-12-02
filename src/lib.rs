@@ -91,6 +91,7 @@ pub struct Program {
     initializers: Vec<(String, Expr, bool)>,
     body: Vec<Stmt>,
     routines: HashMap<String, Routine>,
+    line_columns: HashMap<usize, usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -113,6 +114,7 @@ struct Parameter {
 
 #[derive(Clone, Debug)]
 enum Stmt {
+    Located(usize, Box<Stmt>),
     Assign(Target, Expr),
     Read(Vec<Target>),
     Print(Vec<Expr>),
@@ -631,9 +633,17 @@ struct Parser<'a> {
 
 pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let mut lines = Vec::new();
+    let mut line_columns = HashMap::new();
     for (index, raw) in source.lines().enumerate() {
-        let line = strip_line_comment(raw).trim().to_owned();
+        let code = strip_line_comment(raw);
+        let column = code
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .count()
+            + 1;
+        let line = code.trim().to_owned();
         if !line.is_empty() {
+            line_columns.insert(index + 1, column);
             lines.push((index + 1, line));
         }
     }
@@ -822,6 +832,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
         initializers: parser.initializers,
         body,
         routines: parser.routines,
+        line_columns,
     };
     validate_constant_reference_arguments(&program)?;
     Ok(program)
@@ -1243,6 +1254,15 @@ impl Parser<'_> {
     }
 
     fn statement(&mut self, line_number: usize, source: &str) -> Result<Stmt, Vec<Diagnostic>> {
+        let statement = self.statement_kind(line_number, source)?;
+        Ok(Stmt::Located(line_number, Box::new(statement)))
+    }
+
+    fn statement_kind(
+        &mut self,
+        line_number: usize,
+        source: &str,
+    ) -> Result<Stmt, Vec<Diagnostic>> {
         if source == "eval" || source.starts_with("eval ") {
             return self.eval_block(line_number, source);
         }
@@ -1938,6 +1958,16 @@ pub trait Host {
     fn input(&mut self) -> Result<String, String>;
     fn output(&mut self, text: &str) -> Result<(), String>;
 
+    /// Called before each source statement with its one-based location and visible variables.
+    fn on_line(
+        &mut self,
+        _line: usize,
+        _column: usize,
+        _variables: &HashMap<String, Value>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Positional parameters supplied to the interpreted program.
     fn parameters(&self) -> Vec<String> {
         Vec::new()
@@ -2135,7 +2165,20 @@ impl<H: Host> Runtime<'_, '_, H> {
     ) -> Result<Flow, RuntimeError> {
         for stmt in body {
             self.tick()?;
+            let (stmt, line) = match stmt {
+                Stmt::Located(line, stmt) => (stmt.as_ref(), Some(*line)),
+                stmt => (stmt, None),
+            };
+            if let Some(line) = line {
+                let column = self.program.line_columns.get(&line).copied().unwrap_or(1);
+                self.host
+                    .on_line(line, column, vars)
+                    .map_err(runtime_error)?;
+            }
             match stmt {
+                Stmt::Located(_, _) => {
+                    unreachable!("located statements are unwrapped before execution")
+                }
                 Stmt::Assign(target, expr) => {
                     let value = self.evaluate(vars, expr)?;
                     self.assign(vars, target, value)?;
@@ -3141,7 +3184,14 @@ fn check_block_constant_reference_arguments(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for statement in statements {
+        let statement = match statement {
+            Stmt::Located(_, statement) => statement.as_ref(),
+            statement => statement,
+        };
         match statement {
+            Stmt::Located(_, _) => {
+                unreachable!("located statements are unwrapped before checking")
+            }
             Stmt::Assign(_, expression) | Stmt::Return(Some(expression)) => {
                 check_expr_constant_reference_arguments(
                     expression,
