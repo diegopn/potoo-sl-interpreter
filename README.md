@@ -19,6 +19,17 @@
   <img alt="CLI" src="https://img.shields.io/badge/CLI-6A4C93?style=for-the-badge">
 </p>
 
+Run Spanish SL/SLE programs against the documented core in a CLI or Rust host.
+
+**Key features**
+
+- Use declarations, constants, scalar values, vectors, nested arrays, and records.
+- Write branches, selection, loops, procedures, functions, and recursion.
+- Pass live reference parameters and return scalar or aggregate values.
+- Use documented mathematical and string functions with typed input/output.
+- Connect keyboard, file, and environment-specific commands through host services.
+
+
 This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified.
 
 ## Original language references
