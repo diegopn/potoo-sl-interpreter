@@ -1593,7 +1593,7 @@ fn replace_string_character(text: &str, position: usize, replacement: char) -> O
 
 #[cfg(test)]
 mod memory_optimization_tests {
-    use super::{find_string_position, replace_string_character, string_slice};
+    use super::{Value, find_string_position, replace_string_character, set_nested, string_slice};
 
     #[test]
     fn position_search_keeps_unicode_and_empty_search_positions() {
@@ -1624,6 +1624,17 @@ mod memory_optimization_tests {
         );
         assert_eq!(replace_string_character("aç", 3, '🙂'), None);
         assert_eq!(replace_string_character("aç", 0, '🙂'), None);
+    }
+
+    #[test]
+    fn nested_string_replacement_keeps_unicode_and_bounds() {
+        let mut value = Value::String("açã🙂".to_owned());
+
+        set_nested(&mut value, &[2], Value::String("ж".to_owned()))
+            .expect("valid nested string replacement");
+
+        assert_eq!(value, Value::String("aжã🙂".to_owned()));
+        assert!(set_nested(&mut value, &[6], Value::String("x".to_owned())).is_err());
     }
 }
 
@@ -2096,12 +2107,8 @@ fn set_nested(
         if replacement_chars.next().is_some() {
             return Err(runtime_error("a string index needs one character"));
         }
-        let mut characters: Vec<char> = text.chars().collect();
-        let slot = characters
-            .get_mut(indices[0] - 1)
+        *text = replace_string_character(text, indices[0], character)
             .ok_or_else(|| runtime_error("string index out of bounds"))?;
-        *slot = character;
-        *text = characters.into_iter().collect();
         return Ok(());
     }
     let Value::Array(items) = value else {
