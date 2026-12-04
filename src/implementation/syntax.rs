@@ -1,3 +1,30 @@
+fn trim_source_line(source: &str) -> &str {
+    let bytes = source.as_bytes();
+    let has_ascii_whitespace_at_edge = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace())
+        || bytes.last().is_some_and(|byte| byte.is_ascii_whitespace());
+
+    if has_ascii_whitespace_at_edge {
+        source.trim_ascii().trim()
+    } else {
+        source.trim()
+    }
+}
+
+fn leading_whitespace_count(source: &str) -> usize {
+    let ascii_prefix = source
+        .as_bytes()
+        .iter()
+        .take_while(|byte| byte.is_ascii_whitespace())
+        .count();
+    ascii_prefix
+        + source[ascii_prefix..]
+            .chars()
+            .take_while(|character| character.is_whitespace())
+            .count()
+}
+
 fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
@@ -524,12 +551,8 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     let mut line_columns = HashMap::new();
     for (index, raw) in source.lines().enumerate() {
         let code = strip_line_comment(raw);
-        let column = code
-            .chars()
-            .take_while(|character| character.is_whitespace())
-            .count()
-            + 1;
-        let line = code.trim().to_owned();
+        let column = leading_whitespace_count(code) + 1;
+        let line = trim_source_line(code).to_owned();
         if !line.is_empty() {
             line_columns.insert(index + 1, column);
             lines.push((index + 1, line));
@@ -726,7 +749,11 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     Ok(program)
 }
 
-fn strip_line_comment(line: &str) -> String {
+fn strip_line_comment(line: &str) -> &str {
+    if !line.contains("//") {
+        return line;
+    }
+
     let mut quote = None;
     let mut escaped = false;
     let mut chars = line.char_indices().peekable();
@@ -742,10 +769,10 @@ fn strip_line_comment(line: &str) -> String {
         } else if character == '"' || character == '\'' {
             quote = Some(character);
         } else if character == '/' && chars.peek().is_some_and(|(_, next)| *next == '/') {
-            return line[..index].to_owned();
+            return &line[..index];
         }
     }
-    line.to_owned()
+    line
 }
 
 impl Parser<'_> {
