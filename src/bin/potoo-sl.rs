@@ -1,13 +1,21 @@
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 
 use potoo_sl_interpreter::{Host, Interpreter, parse};
 
-struct CliHost {
+struct CliHost<'a> {
     parameters: Vec<String>,
+    stdout: BufWriter<io::StdoutLock<'a>>,
 }
 
-impl Host for CliHost {
+impl CliHost<'_> {
+    fn flush_output(&mut self) -> Result<(), String> {
+        self.stdout.flush().map_err(|error| error.to_string())
+    }
+}
+
+impl Host for CliHost<'_> {
     fn input(&mut self) -> Result<String, String> {
+        self.flush_output()?;
         let mut line = String::new();
         io::stdin()
             .read_line(&mut line)
@@ -16,8 +24,9 @@ impl Host for CliHost {
     }
 
     fn output(&mut self, text: &str) -> Result<(), String> {
-        print!("{text}");
-        io::stdout().flush().map_err(|error| error.to_string())
+        self.stdout
+            .write_all(text.as_bytes())
+            .map_err(|error| error.to_string())
     }
 
     fn parameters(&self) -> Vec<String> {
@@ -45,10 +54,17 @@ fn run() -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    Interpreter::new(CliHost {
+    let stdout = io::stdout();
+    let host = CliHost {
         parameters: args.collect(),
-    })
-    .run(&program)
-    .map_err(|error| error.to_string())?;
-    Ok(())
+        stdout: BufWriter::new(stdout.lock()),
+    };
+    let mut interpreter = Interpreter::new(host);
+    let execution = interpreter.run(&program);
+    let flush = interpreter.host_mut().flush_output();
+
+    match execution {
+        Err(error) => Err(error.to_string()),
+        Ok(_) => flush,
+    }
 }

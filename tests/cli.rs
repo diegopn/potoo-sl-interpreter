@@ -95,6 +95,28 @@ fn cli_preserves_unicode_string_search_slice_and_indexed_replacement() {
 }
 
 #[test]
+fn cli_flushes_large_buffered_output_before_exit() {
+    let output = run_source(
+        "programa saida\nvar\nindex: numerico\ninicio\ndesde index = 1 hasta 20000 paso 1 {\nimprimir(\"x\")\n}\nfin\n",
+        &[],
+        None,
+    );
+    assert_output(&output, &vec![b'x'; 20_000]);
+}
+
+#[test]
+fn cli_flushes_buffered_output_before_reporting_runtime_errors() {
+    let output = run_source(
+        "programa erro\nvar\nvalue: numerico\ninicio\nimprimir(\"antes\")\nvalue = 1 / 0\nfin\n",
+        &[],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"antes");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("division by zero"));
+}
+
+#[test]
 fn cli_rejects_malformed_source_with_useful_diagnostic() {
     let output = run_source("programa sin_cuerpo\n", &[], None);
     assert_eq!(output.status.code(), Some(1));

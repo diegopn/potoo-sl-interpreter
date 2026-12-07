@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
@@ -71,7 +74,7 @@ impl fmt::Display for Value {
 }
 
 #[derive(Clone, Debug)]
-enum TypeSpec {
+pub(super) enum TypeSpec {
     Number,
     String,
     Boolean,
@@ -81,34 +84,34 @@ enum TypeSpec {
 
 #[derive(Clone, Debug)]
 pub struct Program {
-    variables: HashMap<String, Value>,
-    constants: HashSet<String>,
-    initializers: Vec<(String, Expr, bool)>,
-    body: Vec<Stmt>,
-    routines: HashMap<String, Routine>,
-    line_columns: HashMap<usize, usize>,
+    pub(super) variables: HashMap<String, Value>,
+    pub(super) constants: HashSet<String>,
+    pub(super) initializers: Vec<(String, Expr, bool)>,
+    pub(super) body: Vec<Stmt>,
+    pub(super) routines: HashMap<String, Routine>,
+    pub(super) line_columns: HashMap<usize, usize>,
 }
 
 #[derive(Clone, Debug)]
-struct Routine {
-    name: String,
-    parameters: Vec<Parameter>,
-    locals: HashMap<String, Value>,
-    constants: HashSet<String>,
-    initializers: Vec<(String, Expr, bool)>,
-    body: Vec<Stmt>,
-    returns_type: Option<TypeSpec>,
+pub(super) struct Routine {
+    pub(super) name: String,
+    pub(super) parameters: Vec<Parameter>,
+    pub(super) locals: HashMap<String, Value>,
+    pub(super) constants: HashSet<String>,
+    pub(super) initializers: Vec<(String, Expr, bool)>,
+    pub(super) body: Vec<Stmt>,
+    pub(super) returns_type: Option<TypeSpec>,
 }
 
 #[derive(Clone, Debug)]
-struct Parameter {
-    name: String,
-    by_reference: bool,
-    type_spec: TypeSpec,
+pub(super) struct Parameter {
+    pub(super) name: String,
+    pub(super) by_reference: bool,
+    pub(super) type_spec: TypeSpec,
 }
 
 #[derive(Clone, Debug)]
-enum Stmt {
+pub(super) enum Stmt {
     Located(usize, Box<Stmt>),
     Assign(Target, Expr),
     Read(Vec<Target>),
@@ -124,7 +127,7 @@ enum Stmt {
 }
 
 #[derive(Clone, Debug)]
-enum Target {
+pub(super) enum Target {
     Variable(String),
     Index(String, Vec<Expr>),
     Field(Box<Target>, String),
@@ -132,7 +135,7 @@ enum Target {
 }
 
 #[derive(Clone, Debug)]
-enum Expr {
+pub(super) enum Expr {
     Number(f64),
     String(String),
     Boolean(bool),
@@ -147,14 +150,14 @@ enum Expr {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Unary {
+pub(super) enum Unary {
     Negate,
     Positive,
     Not,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Op {
+pub(super) enum Op {
     Add,
     Sub,
     Mul,
@@ -172,7 +175,7 @@ enum Op {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum TokenKind {
+pub(super) enum TokenKind {
     Number(f64),
     String(String),
     Name(String),
@@ -201,7 +204,7 @@ enum TokenKind {
 }
 
 #[derive(Clone, Debug)]
-struct Token {
-    kind: TokenKind,
-    column: usize,
+pub(super) struct Token {
+    pub(super) kind: TokenKind,
+    pub(super) column: usize,
 }

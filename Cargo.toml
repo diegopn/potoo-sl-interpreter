@@ -16,3 +16,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "potoo-sl"
 path = "src/bin/potoo-sl.rs"
+
+[profile.release]
+strip = "symbols"
