@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use potoo_sl_interpreter::{Host, Interpreter, Program, Value, parse};
+use potoo_sl_interpreter::{Host, HostResponse, Interpreter, Program, Value, parse};
 
 #[derive(Default)]
 struct TraceHost {
@@ -84,4 +84,70 @@ fn recursive_function_calls_restore_shadowed_parameters() {
         Some(&Value::Number(120.0))
     );
     assert!(!execution.variables.contains_key("n"));
+}
+
+#[derive(Default)]
+struct EnvironmentTraceHost {
+    calls: Vec<(String, Vec<Value>)>,
+}
+
+impl Host for EnvironmentTraceHost {
+    fn input(&mut self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn output(&mut self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn environment(
+        &mut self,
+        operation: &str,
+        arguments: &[Value],
+    ) -> Result<HostResponse, String> {
+        self.calls.push((operation.to_owned(), arguments.to_vec()));
+        let out_parameters = if operation == "get_color" {
+            vec![(0, Value::Number(7.0)), (1, Value::Number(2.0))]
+        } else {
+            Vec::new()
+        };
+        let value = (operation == "runcmd").then_some(Value::Number(0.0));
+        Ok(HostResponse {
+            value,
+            out_parameters,
+        })
+    }
+}
+
+#[test]
+fn environment_builtins_preserve_host_order_and_output_references() {
+    let source = "programa ambiente\nvar\nforeground: numerico\nbackground: numerico\nstatus: numerico\ninicio\nforeground = 0\nbackground = 0\nget_color(foreground, background)\nstatus = runcmd(\"echo SL\")\nfin";
+    let program = parse(source).expect("environment sample should parse");
+    let mut interpreter = Interpreter::new(EnvironmentTraceHost::default());
+    let execution = interpreter
+        .run(&program)
+        .expect("environment sample should run");
+
+    assert_eq!(
+        interpreter.host().calls,
+        vec![
+            (
+                "get_color".to_owned(),
+                vec![Value::Number(0.0), Value::Number(0.0)]
+            ),
+            (
+                "runcmd".to_owned(),
+                vec![Value::String("echo SL".to_owned())]
+            )
+        ]
+    );
+    assert_eq!(
+        execution.variables.get("foreground"),
+        Some(&Value::Number(7.0))
+    );
+    assert_eq!(
+        execution.variables.get("background"),
+        Some(&Value::Number(2.0))
+    );
+    assert_eq!(execution.variables.get("status"), Some(&Value::Number(0.0)));
 }

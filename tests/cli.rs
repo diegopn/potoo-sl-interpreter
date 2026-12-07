@@ -127,3 +127,15 @@ fn cli_rejects_malformed_source_with_useful_diagnostic() {
         "missing useful diagnostic: {stderr}"
     );
 }
+
+#[test]
+fn cli_preserves_routine_parameter_diagnostic_location() {
+    let source = "programa diagnostico\ninicio\nfin\nsubrutina outer(value numerico)\ninicio\nfin";
+    let output = run_source(source, &[], None);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "4:6: expected `name : type` for parameter\n"
+    );
+}

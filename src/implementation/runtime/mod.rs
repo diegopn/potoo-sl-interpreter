@@ -2,6 +2,7 @@ use super::*;
 
 mod builtins;
 pub(super) mod checks;
+mod environment;
 mod evaluation;
 mod routines;
 mod statements;

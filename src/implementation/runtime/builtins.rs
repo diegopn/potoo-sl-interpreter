@@ -1,3 +1,4 @@
+use super::environment::is_environment_builtin;
 use super::*;
 
 impl<H: Host> Runtime<'_, '_, H> {
@@ -75,136 +76,12 @@ impl<H: Host> Runtime<'_, '_, H> {
             return Ok(BuiltinCall::Function(value));
         }
 
-        match key.as_str() {
-            "get_ifs" if args.is_empty() => {
-                return Ok(BuiltinCall::Function(Value::String(
-                    self.input_separator.clone(),
-                )));
-            }
-            "set_ifs" if args.len() == 1 => {
-                let value = self.evaluate(vars, &args[0])?;
-                let Value::String(text) = value else {
-                    return Err(runtime_error("`set_ifs` expects a string"));
-                };
-                self.input_separator = text
-                    .chars()
-                    .next()
-                    .map_or_else(String::new, |character| character.to_string());
-                return Ok(BuiltinCall::Procedure);
-            }
-            "get_ofs" if args.is_empty() => {
-                return Ok(BuiltinCall::Function(Value::String(format!(
-                    "{}{}",
-                    self.output_separator, self.undimensioned_marker
-                ))));
-            }
-            "set_ofs" if args.len() == 1 => {
-                let value = self.evaluate(vars, &args[0])?;
-                let Value::String(text) = value else {
-                    return Err(runtime_error("`set_ofs` expects a string"));
-                };
-                let mut characters = text.chars();
-                self.output_separator = characters
-                    .next()
-                    .map_or_else(String::new, |character| character.to_string());
-                self.undimensioned_marker = characters.collect();
-                return Ok(BuiltinCall::Procedure);
-            }
-            _ => {}
+        if let Some(call) = self.call_runtime_environment_builtin(vars, &key, args)? {
+            return Ok(call);
         }
 
         if is_environment_builtin(&key) {
-            let valid_arity = match key.as_str() {
-                "beep" => (0..=2).contains(&args.len()),
-                "readkey" | "terminar" => args.len() <= 1,
-                "get_color" | "get_curpos" | "get_scrsize" | "set_color" | "set_curpos" => {
-                    args.len() == 2
-                }
-                "set_stdin" | "runcmd" => args.len() == 1,
-                "set_stdout" => (1..=2).contains(&args.len()),
-                _ => args.is_empty(),
-            };
-            if !valid_arity {
-                return Err(runtime_error(format!(
-                    "`{key}` received the wrong number of arguments"
-                )));
-            }
-            let values = args
-                .iter()
-                .map(|expression| self.evaluate(vars, expression))
-                .collect::<Result<Vec<_>, _>>()?;
-            validate_environment_argument_types(&key, &values)?;
-            let output_positions = match key.as_str() {
-                "get_color" | "get_curpos" | "get_scrsize" => &[0, 1][..],
-                _ => &[][..],
-            };
-            let mut output_targets = HashMap::new();
-            for position in output_positions {
-                let target = expression_target(&args[*position])?;
-                let current = self.target_value(vars, &target)?;
-                number(current).map_err(|_| {
-                    runtime_error(format!("`{key}` output parameters must be numeric"))
-                })?;
-                output_targets.insert(*position, target);
-            }
-            let response = self
-                .host
-                .environment(&key, &values)
-                .map_err(runtime_error)?;
-            if key == "set_stdin" && matches!(response.value.as_ref(), Some(Value::Boolean(true))) {
-                self.input_separator = ",".to_owned();
-            }
-            for (position, value) in response.out_parameters {
-                let target = output_targets.get(&position).ok_or_else(|| {
-                    runtime_error(format!("host `{key}` wrote to an invalid output parameter"))
-                })?;
-                self.assign(vars, &target, value)?;
-            }
-            if key == "terminar" {
-                self.terminated = true;
-                return Ok(BuiltinCall::Procedure);
-            }
-            if matches!(
-                key.as_str(),
-                "beep"
-                    | "cls"
-                    | "get_color"
-                    | "get_curpos"
-                    | "get_scrsize"
-                    | "set_color"
-                    | "set_curpos"
-            ) {
-                if response.value.is_some() {
-                    return Err(runtime_error(format!(
-                        "host `{key}` returned a value for a procedure"
-                    )));
-                }
-                return Ok(BuiltinCall::Procedure);
-            }
-            let value = response
-                .value
-                .ok_or_else(|| runtime_error(format!("host `{key}` did not return a value")))?;
-            validate_environment_result_type(&key, &value)?;
-            return Ok(BuiltinCall::Function(value));
-        }
-
-        if key == "pcount" {
-            if !args.is_empty() {
-                return Err(runtime_error("`pcount` expects no arguments"));
-            }
-            return Ok(BuiltinCall::Function(Value::Number(
-                self.host.parameters().len() as f64,
-            )));
-        }
-        if key == "sec" {
-            if !args.is_empty() {
-                return Err(runtime_error("`sec` expects no arguments"));
-            }
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|error| runtime_error(error.to_string()))?
-                .as_secs_f64();
-            return Ok(BuiltinCall::Function(Value::Number(seconds)));
+            return self.call_environment_builtin(vars, &key, args);
         }
 
         let values = args
@@ -352,16 +229,6 @@ impl<H: Host> Runtime<'_, '_, H> {
                     }
                 };
                 Value::Number(sample as f64)
-            }
-            "paramval" if values.len() == 1 => {
-                let position = checked_integer(number(values[0].clone())?, "parameter position")?;
-                let parameters = self.host.parameters();
-                let value = usize::try_from(position)
-                    .ok()
-                    .and_then(|position| position.checked_sub(1))
-                    .and_then(|index| parameters.get(index).cloned())
-                    .unwrap_or_default();
-                Value::String(value)
             }
             _ => {
                 return Err(runtime_error(format!(
