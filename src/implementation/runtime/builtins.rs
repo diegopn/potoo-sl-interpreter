@@ -76,8 +76,10 @@ impl<H: Host> Runtime<'_, '_, H> {
             return Ok(BuiltinCall::Function(value));
         }
 
-        if let Some(call) = self.call_runtime_environment_builtin(vars, &key, args)? {
-            return Ok(call);
+        if matches!(key.as_str(), "get_ifs" | "set_ifs" | "get_ofs" | "set_ofs") {
+            if let Some(call) = self.call_runtime_environment_builtin(vars, &key, args)? {
+                return Ok(call);
+            }
         }
 
         if is_environment_builtin(&key) {
