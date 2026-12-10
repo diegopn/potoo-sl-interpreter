@@ -30,7 +30,7 @@ Run Spanish SL/SLE programs against the documented core in a CLI or Rust host.
 - Connect keyboard, file, and environment-specific commands through host services.
 
 
-This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified.
+[Potoo IDE v0.4.0](https://github.com/diegopn/potoo-ide/releases/tag/v0.4.0) includes this interpreter for `.sl` files. The desktop IDE and this repository’s standalone command-line runner are distributed separately. The commands below are for the standalone runner.
 
 ## Original language references
 
