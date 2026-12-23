@@ -233,6 +233,7 @@ impl<H: Host> Runtime<'_, '_, H> {
     }
 
     pub(super) fn tick(&mut self) -> Result<(), RuntimeError> {
+        self.host.check_stop().map_err(runtime_error)?;
         self.steps += 1;
         if self.steps > self.step_limit {
             Err(runtime_error("execution step limit exceeded"))

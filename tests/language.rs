@@ -57,6 +57,109 @@ fn host_receives_statement_locations_and_current_variables() {
 }
 
 #[test]
+fn empty_loop_iterations_do_not_emit_source_events() {
+    let source =
+        "programa ejemplo\nvar\ni: numerico\ninicio\ndesde i=1 hasta 1000 {\n}\nimprimir(i)\nfin";
+    let (program, host) = traced_program(source);
+    let mut interpreter = Interpreter::new(host);
+    let execution = interpreter.run(&program).unwrap();
+    assert!(execution.executed_statements >= 1000);
+    assert_eq!(interpreter.host().steps.len(), 2);
+}
+
+#[derive(Default)]
+struct CancelHost {
+    checks: usize,
+    cancel_at: usize,
+    lines: Vec<usize>,
+    output: String,
+}
+
+impl Host for CancelHost {
+    fn input(&mut self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn output(&mut self, text: &str) -> Result<(), String> {
+        self.output.push_str(text);
+        Ok(())
+    }
+
+    fn check_stop(&mut self) -> Result<(), String> {
+        self.checks += 1;
+        if self.cancel_at != 0 && self.checks >= self.cancel_at {
+            Err("host cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn on_line(
+        &mut self,
+        line: usize,
+        _column: usize,
+        _variables: &HashMap<String, Value>,
+    ) -> Result<(), String> {
+        self.lines.push(line);
+        Ok(())
+    }
+}
+
+#[test]
+fn cancellation_checks_empty_and_nonempty_loops_without_debug_events() {
+    for (body, expected_lines) in [
+        ("mientras TRUE {\n}", vec![5]),
+        ("repetir\nhasta FALSE", vec![5]),
+        ("desde i=1 hasta 1000 {\n}", vec![5]),
+        ("mientras TRUE {\ni = i + 1\n}", vec![5, 6, 6]),
+    ] {
+        let source =
+            format!("programa ejemplo\nvar\ni: numerico\ninicio\n{body}\nimprimir(i)\nfin");
+        let program = parse(&source).unwrap();
+        let mut interpreter = Interpreter::new(CancelHost {
+            cancel_at: 7,
+            ..CancelHost::default()
+        });
+        let error = interpreter.run(&program).unwrap_err();
+        assert_eq!(error.message, "host cancelled");
+        assert_eq!(interpreter.host().checks, 7);
+        assert_eq!(interpreter.host().lines, expected_lines);
+        assert!(interpreter.host().output.is_empty());
+    }
+}
+
+#[test]
+fn cancellation_inside_a_function_unwinds_the_call() {
+    let source = "programa ejemplo\nvar\nx: numerico\ninicio\nx = f()\nimprimir(x)\nfin\nsubrutina f() retorna numerico\ninicio\nmientras TRUE {\n}\nretorna 1\nfin";
+    let program = parse(source).unwrap();
+    let mut interpreter = Interpreter::new(CancelHost {
+        cancel_at: 8,
+        ..CancelHost::default()
+    });
+    let error = interpreter.run(&program).unwrap_err();
+    assert_eq!(error.message, "host cancelled");
+    assert_eq!(interpreter.host().lines, [5, 10]);
+    assert!(interpreter.host().output.is_empty());
+}
+
+#[test]
+fn checks_do_not_change_normal_execution_or_step_limits() {
+    let source =
+        "programa ejemplo\nvar\ni: numerico\ninicio\ndesde i=1 hasta 3 {\nimprimir(i)\n}\nfin";
+    let program = parse(source).unwrap();
+    let mut interpreter = Interpreter::new(CancelHost::default());
+    let execution = interpreter.run(&program).unwrap();
+    assert_eq!(interpreter.host().output, "123");
+    assert_eq!(interpreter.host().lines, [5, 6, 6, 6]);
+    assert_eq!(interpreter.host().checks, execution.executed_statements);
+    let mut limited = Interpreter::new(CancelHost::default()).with_step_limit(2);
+    assert_eq!(
+        limited.run(&program).unwrap_err().message,
+        "execution step limit exceeded"
+    );
+}
+
+#[test]
 fn nested_routine_calls_restore_reference_parameters_and_hide_locals() {
     let source = "programa rotinas\nvar\ntotal: numerico\ninicio\ntotal = 1\nouter(total)\nfin\nsubrutina outer(ref value: numerico)\nlocal: numerico\ninicio\nlocal = 20\ntotal = total + 2\ninner(value)\nvalue = value + 1\nfin\nsubrutina inner(ref value: numerico)\ninicio\nvalue = value + 10\nfin";
     let program = parse(source).expect("nested routine sample should parse");

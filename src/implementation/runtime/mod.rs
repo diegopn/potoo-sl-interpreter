@@ -19,6 +19,12 @@ pub trait Host {
     fn input(&mut self) -> Result<String, String>;
     fn output(&mut self, text: &str) -> Result<(), String>;
 
+    /// Checked at execution steps, including loop iterations without a source line.
+    /// Return an error to interrupt execution with the supplied message.
+    fn check_stop(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Called before each source statement with its one-based location and visible variables.
     fn on_line(
         &mut self,

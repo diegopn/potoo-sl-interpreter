@@ -159,6 +159,8 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 
 Call `parse(source)` and then `Interpreter::new(host).run(&program)`. Implement `Host` to provide input, output, positional parameters, and the `environment` operations needed by a program. `HostResponse` can return a value and values written through output parameters. The returned `Execution` contains the final variables and the number of executed statements.
 
+`Host::on_line` reports each source statement before it executes. Hosts can implement `Host::check_stop` to interrupt execution at step boundaries, including empty loop iterations. Return `Err` with a cancellation message to stop. The default returns `Ok(())` and does not interrupt execution. These checks do not emit source events or request debugger pauses. Hosts remain responsible for interrupting their own blocking operations.
+
 ## License
 
 This project is licensed under [GPL-3.0-or-later](LICENSE).
