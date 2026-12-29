@@ -73,7 +73,7 @@ impl fmt::Display for Value {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TypeSpec {
     Number,
     String,
@@ -85,11 +85,11 @@ pub(super) enum TypeSpec {
 #[derive(Clone, Debug)]
 pub struct Program {
     pub(super) variables: HashMap<String, Value>,
+    pub(super) variable_types: HashMap<String, TypeSpec>,
     pub(super) constants: HashSet<String>,
     pub(super) initializers: Vec<(String, Expr, bool)>,
     pub(super) body: Vec<Stmt>,
     pub(super) routines: HashMap<String, Routine>,
-    pub(super) line_columns: HashMap<usize, usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +97,7 @@ pub(super) struct Routine {
     pub(super) name: String,
     pub(super) parameters: Vec<Parameter>,
     pub(super) locals: HashMap<String, Value>,
+    pub(super) local_types: HashMap<String, TypeSpec>,
     pub(super) constants: HashSet<String>,
     pub(super) initializers: Vec<(String, Expr, bool)>,
     pub(super) body: Vec<Stmt>,
@@ -112,7 +113,7 @@ pub(super) struct Parameter {
 
 #[derive(Clone, Debug)]
 pub(super) enum Stmt {
-    Located(usize, Box<Stmt>),
+    Located(Span, Box<Stmt>),
     Assign(Target, Expr),
     Read(Vec<Target>),
     Print(Vec<Expr>),
@@ -120,7 +121,7 @@ pub(super) enum Stmt {
     Eval(Vec<(Expr, Vec<Stmt>)>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     Repeat(Vec<Stmt>, Expr),
-    For(String, Expr, Expr, Expr, Vec<Stmt>),
+    For(Target, Expr, Expr, Expr, Vec<Stmt>),
     Dim(Target, Value, Vec<Option<usize>>, Vec<Expr>),
     Call(String, Vec<Expr>, usize),
     Return(Option<Expr>),

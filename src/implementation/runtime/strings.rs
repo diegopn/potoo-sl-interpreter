@@ -4,7 +4,7 @@ pub(super) fn checked_integer(value: f64, description: &str) -> Result<i64, Runt
     if !value.is_finite()
         || value.fract() != 0.0
         || value < i64::MIN as f64
-        || value > i64::MAX as f64
+        || value >= i64::MAX as f64
     {
         return Err(runtime_error(format!(
             "`{description}` must be a finite integer"
@@ -131,4 +131,38 @@ mod memory_optimization_tests {
         assert_eq!(value, Value::String("aжã🙂".to_owned()));
         assert!(set_nested(&mut value, &[6], Value::String("x".to_owned())).is_err());
     }
+}
+
+pub(super) fn string_position(value: f64) -> Result<Option<usize>, RuntimeError> {
+    let index = checked_integer(value, "string index")?;
+    Ok(usize::try_from(index).ok().filter(|index| *index > 0))
+}
+
+pub(super) fn string_at(text: &str, index: f64) -> Result<String, RuntimeError> {
+    Ok(string_position(index)?
+        .and_then(|position| text.chars().nth(position - 1))
+        .map_or_else(String::new, |character| character.to_string()))
+}
+
+pub(super) fn replace_string_at(
+    text: &mut String,
+    index: f64,
+    replacement: Value,
+) -> Result<(), RuntimeError> {
+    let Value::String(replacement) = replacement else {
+        return Err(runtime_error("a string index accepts a character string"));
+    };
+    let mut chars = replacement.chars();
+    let Some(character) = chars.next() else {
+        return Err(runtime_error("a string index needs one character"));
+    };
+    if chars.next().is_some() {
+        return Err(runtime_error("a string index needs one character"));
+    }
+    if let Some(position) = string_position(index)? {
+        if let Some(updated) = replace_string_character(text, position, character) {
+            *text = updated;
+        }
+    }
+    Ok(())
 }

@@ -16,6 +16,47 @@ pub(super) fn compare_simple_values(
     }
 }
 
+fn rounded_decimal(number: f64, decimals: usize) -> String {
+    let text = number.abs().to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let mut digits: Vec<u8> = whole
+        .bytes()
+        .chain(fraction.bytes().take(decimals))
+        .collect();
+    digits.resize(whole.len() + decimals, b'0');
+    if fraction
+        .as_bytes()
+        .get(decimals)
+        .is_some_and(|digit| *digit >= b'5')
+    {
+        let mut carry = true;
+        for digit in digits.iter_mut().rev() {
+            if *digit == b'9' {
+                *digit = b'0';
+            } else {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            digits.insert(0, b'1');
+        }
+    }
+    let mut result = String::new();
+    if number.is_sign_negative() {
+        result.push('-');
+    }
+    let split = digits.len() - decimals;
+    for (index, digit) in digits.into_iter().enumerate() {
+        if decimals > 0 && index == split {
+            result.push('.');
+        }
+        result.push(char::from(digit));
+    }
+    result
+}
+
 pub(super) fn format_number(values: &[Value]) -> Result<String, RuntimeError> {
     let number = match values.first() {
         Some(Value::Number(number)) => *number,
@@ -55,7 +96,7 @@ pub(super) fn format_number(values: &[Value]) -> Result<String, RuntimeError> {
     if !number.is_finite() {
         return Err(runtime_error("`str` cannot format a non-finite number"));
     }
-    let rendered = format!("{number:.decimals$}");
+    let rendered = rounded_decimal(number, decimals);
     if width == 0 || rendered.chars().count() >= width {
         return Ok(rendered);
     }
@@ -66,18 +107,6 @@ pub(super) fn number_value(value: &Value) -> Result<f64, RuntimeError> {
     match value {
         Value::Number(number) => Ok(*number),
         _ => Err(runtime_error("expected a numeric value")),
-    }
-}
-
-pub(super) fn make_array(dimensions: &[usize], base: &Value) -> Value {
-    if dimensions.len() == 1 {
-        Value::Array(vec![base.clone(); dimensions[0]])
-    } else {
-        Value::Array(
-            (0..dimensions[0])
-                .map(|_| make_array(&dimensions[1..], base))
-                .collect(),
-        )
     }
 }
 
@@ -98,86 +127,6 @@ pub(super) fn same_kind(left: &Value, right: &Value) -> bool {
         }
         _ => false,
     }
-}
-
-pub(super) fn value_matches_type(value: &Value, type_spec: &TypeSpec) -> bool {
-    match (value, type_spec) {
-        (Value::Number(_), TypeSpec::Number)
-        | (Value::String(_), TypeSpec::String)
-        | (Value::Boolean(_), TypeSpec::Boolean) => true,
-        (Value::Array(values), TypeSpec::Array(shape, element_type)) => {
-            array_matches_type_spec(values, shape, element_type)
-        }
-        (Value::ArrayLiteral { values, fill }, TypeSpec::Array(shape, element_type)) => {
-            array_literal_matches(values, *fill, shape, element_type)
-        }
-        (Value::Record(values), TypeSpec::Record(fields)) => {
-            values.len() == fields.len()
-                && values
-                    .iter()
-                    .zip(fields)
-                    .all(|((_, value), (_, expected))| value_matches_type(value, expected))
-        }
-        (
-            Value::ArrayLiteral {
-                values,
-                fill: false,
-            },
-            TypeSpec::Record(fields),
-        ) => {
-            values.len() == fields.len()
-                && values
-                    .iter()
-                    .zip(fields)
-                    .all(|(value, (_, expected))| value_matches_type(value, expected))
-        }
-        _ => false,
-    }
-}
-
-pub(super) fn array_matches_type_spec(
-    values: &[Value],
-    shape: &[Option<usize>],
-    element_type: &TypeSpec,
-) -> bool {
-    if shape.is_empty() || shape[0].is_some_and(|expected| values.len() != expected) {
-        return false;
-    }
-    if shape.len() == 1 {
-        values
-            .iter()
-            .all(|item| value_matches_type(item, element_type))
-    } else {
-        let nested_type = TypeSpec::Array(shape[1..].to_vec(), Box::new(element_type.clone()));
-        values
-            .iter()
-            .all(|item| value_matches_type(item, &nested_type))
-    }
-}
-
-pub(super) fn array_literal_matches(
-    values: &[Value],
-    fill: bool,
-    shape: &[Option<usize>],
-    element_type: &TypeSpec,
-) -> bool {
-    let Some(expected_length) = shape.first().copied() else {
-        return false;
-    };
-    match expected_length {
-        Some(length) if fill && values.len() <= length => {}
-        Some(length) if !fill && values.len() == length => {}
-        None if !fill => {}
-        _ => return false,
-    }
-    let item_type = if shape.len() == 1 {
-        element_type.clone()
-    } else {
-        TypeSpec::Array(shape[1..].to_vec(), Box::new(element_type.clone()))
-    };
-    values
-        .iter()
-        .all(|value| value_matches_type(value, &item_type))
 }
 
 pub(super) fn coerce_like(expected: &Value, replacement: Value) -> Result<Value, RuntimeError> {
@@ -228,6 +177,8 @@ pub(super) fn coerce_like(expected: &Value, replacement: Value) -> Result<Value,
             for index in 0..items.len() {
                 if let Some(value) = values.get(index) {
                     result.push(coerce_like(&items[index], value.clone())?);
+                } else if fill && let Some(last) = values.last() {
+                    result.push(coerce_like(&items[index], last.clone())?);
                 } else {
                     result.push(default_like(&items[index]));
                 }
@@ -452,5 +403,80 @@ pub(super) fn set_nested_unchecked(
         Ok(())
     } else {
         set_nested_unchecked(slot, &indices[1..], replacement)
+    }
+}
+
+pub(super) fn coerce_to_spec(spec: &TypeSpec, value: Value) -> Result<Value, RuntimeError> {
+    match (spec, value) {
+        (TypeSpec::Number, value @ Value::Number(_))
+        | (TypeSpec::String, value @ Value::String(_))
+        | (TypeSpec::Boolean, value @ Value::Boolean(_)) => Ok(value),
+        (
+            TypeSpec::Record(fields),
+            Value::ArrayLiteral {
+                values,
+                fill: false,
+            },
+        ) if fields.len() == values.len() => {
+            let fields = fields
+                .iter()
+                .zip(values)
+                .map(|((name, spec), value)| {
+                    coerce_to_spec(spec, value).map(|value| (name.clone(), value))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Record(fields))
+        }
+        (TypeSpec::Record(fields), Value::Record(values)) if fields.len() == values.len() => {
+            let fields = fields
+                .iter()
+                .zip(values)
+                .map(|((name, spec), (_, value))| {
+                    coerce_to_spec(spec, value).map(|value| (name.clone(), value))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Record(fields))
+        }
+        (TypeSpec::Array(shape, element), value) if !shape.is_empty() => {
+            let (mut values, fill) = match value {
+                Value::Array(values) => (values, false),
+                Value::ArrayLiteral { values, fill } => (values, fill),
+                _ => {
+                    return Err(runtime_error(
+                        "value does not match the declared array type",
+                    ));
+                }
+            };
+            let length = match shape[0] {
+                Some(length) if fill && !values.is_empty() && values.len() <= length => length,
+                Some(length) if !fill && values.len() == length => length,
+                None if !fill => values.len(),
+                _ => {
+                    return Err(runtime_error(
+                        "array value does not match the declared shape",
+                    ));
+                }
+            };
+            let item = if shape.len() == 1 {
+                (**element).clone()
+            } else {
+                TypeSpec::Array(shape[1..].to_vec(), element.clone())
+            };
+            if fill {
+                let last = values.last().unwrap().clone();
+                values
+                    .try_reserve(length - values.len())
+                    .map_err(|_| runtime_error("cannot allocate array"))?;
+                values.resize(length, last);
+            }
+            let values = values
+                .into_iter()
+                .map(|value| coerce_to_spec(&item, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = Value::Array(values);
+            value_bytes(&result).map_err(runtime_error)?;
+            Ok(result)
+        }
+        _ => Err(runtime_error("value does not match the declared type")),
     }
 }

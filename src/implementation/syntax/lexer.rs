@@ -12,19 +12,6 @@ pub(super) fn trim_source_line(source: &str) -> &str {
     }
 }
 
-pub(super) fn leading_whitespace_count(source: &str) -> usize {
-    let ascii_prefix = source
-        .as_bytes()
-        .iter()
-        .take_while(|byte| byte.is_ascii_whitespace())
-        .count();
-    ascii_prefix
-        + source[ascii_prefix..]
-            .chars()
-            .take_while(|character| character.is_whitespace())
-            .count()
-}
-
 pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
@@ -198,6 +185,25 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             });
             at += 3;
             column += 3;
+            continue;
+        }
+        let symbolic = if source[at..].starts_with("&&") {
+            Some("and")
+        } else if source[at..].starts_with("||") {
+            Some("or")
+        } else if c == '!' && !source[at..].starts_with("!=") {
+            Some("not")
+        } else {
+            None
+        };
+        if let Some(word) = symbolic {
+            let length = if word == "not" { 1 } else { 2 };
+            tokens.push(Token {
+                kind: TokenKind::Name(word.to_owned()),
+                column: token_column,
+            });
+            at += length;
+            column += length;
             continue;
         }
         let mut kind = match c {

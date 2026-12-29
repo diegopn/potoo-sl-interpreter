@@ -73,7 +73,14 @@ pub(in crate::implementation::syntax) fn parse_constant_declaration(
             format!("invalid or duplicate constant `{name}`"),
         ));
     }
-    let expression = ExprParser::parse(expression_source.trim(), line)?;
+    let expression_source = expression_source.trim();
+    let offset = source
+        .find(expression_source)
+        .map_or(0, |offset| source[..offset].chars().count());
+    let expression = ExprParser::parse(expression_source, line).map_err(|mut error| {
+        error.span.column += offset;
+        error
+    })?;
     let value = evaluate_constant(&expression, values, constants)
         .map_err(|message| diagnostic(line, 1, message))?;
     let type_spec = match &value {

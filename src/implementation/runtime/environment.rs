@@ -126,6 +126,14 @@ impl<H: Host> Runtime<'_, '_, H> {
                     self.host.parameters().len() as f64,
                 )))
             }
+            "eof" => {
+                if !args.is_empty() {
+                    return Err(runtime_error("`eof` expects no arguments"));
+                }
+                let eof = self.input_fields.is_empty()
+                    && (self.input_eof || self.host.input_eof().map_err(runtime_error)?);
+                Ok(BuiltinCall::Function(Value::Boolean(eof)))
+            }
             "sec" => {
                 if !args.is_empty() {
                     return Err(runtime_error("`sec` expects no arguments"));
@@ -187,30 +195,36 @@ impl<H: Host> Runtime<'_, '_, H> {
                 "`{name}` received the wrong number of arguments"
             )));
         }
-        let values = args
-            .iter()
-            .map(|expression| self.evaluate(vars, expression))
-            .collect::<Result<Vec<_>, _>>()?;
-        validate_environment_argument_types(name, &values)?;
         let output_positions = match name {
             "get_color" | "get_curpos" | "get_scrsize" => &[0, 1][..],
             _ => &[][..],
         };
+        let mut values = Vec::with_capacity(args.len());
         let mut output_targets = HashMap::new();
-        for position in output_positions {
-            let target = expression_target(&args[*position])?;
-            let current = self.target_value(vars, &target)?;
-            number(current).map_err(|_| {
-                runtime_error(format!("`{name}` output parameters must be numeric"))
-            })?;
-            output_targets.insert(*position, target);
+        for (position, expression) in args.iter().enumerate() {
+            if output_positions.contains(&position) {
+                let target = expression_target(expression)?;
+                self.reject_constant_write(&target)?;
+                let target = self.resolve_target(vars, &target)?;
+                let value = self.read_target(vars, &target)?;
+                number(value.clone()).map_err(|_| {
+                    runtime_error(format!("`{name}` output parameters must be numeric"))
+                })?;
+                output_targets.insert(position, target);
+                values.push(value);
+            } else {
+                values.push(self.evaluate(vars, expression)?);
+            }
         }
+        validate_environment_argument_types(name, &values)?;
         let response = self
             .host
             .environment(name, &values)
             .map_err(runtime_error)?;
-        if name == "set_stdin" && matches!(response.value.as_ref(), Some(Value::Boolean(true))) {
+        if name == "set_stdin" {
             self.input_separator = ",".to_owned();
+            self.input_fields.clear();
+            self.input_eof = false;
         }
         for (position, value) in response.out_parameters {
             let target = output_targets.get(&position).ok_or_else(|| {
@@ -218,7 +232,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     "host `{name}` wrote to an invalid output parameter"
                 ))
             })?;
-            self.assign(vars, target, value)?;
+            self.write_resolved(vars, target, value)?;
         }
         if name == "terminar" {
             self.terminated = true;

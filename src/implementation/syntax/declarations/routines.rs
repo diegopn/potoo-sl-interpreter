@@ -38,8 +38,11 @@ impl Parser<'_> {
                 &mut type_cursor,
                 suffix[position + "retorna ".len()..].trim(),
                 &self.type_aliases,
+                &self.constant_values,
+                &self.scope_constants,
             )?)
         };
+        let saved_constant_values = self.constant_values.clone();
         let saved_scope = self.scope_variables.clone();
         let saved_constants = self.scope_constants.clone();
         let previous_shapes = self.array_shapes.clone();
@@ -48,7 +51,17 @@ impl Parser<'_> {
         let previous_types = self.type_aliases.clone();
         let parameters = self.routine_parameters(line, &rest[open + 1..close], open + 1)?;
         self.at += 1;
-        let parsed_body = self.routine_body(line)?;
+        let parsed_body = self.routine_body(line, &parameters)?;
+        let local_types = parsed_body
+            .locals
+            .keys()
+            .filter_map(|name| {
+                self.variable_types
+                    .get(name)
+                    .map(|spec| (name.clone(), spec.clone()))
+            })
+            .collect();
+        self.constant_values = saved_constant_values;
         self.scope_variables = saved_scope;
         self.scope_constants = saved_constants;
         self.array_shapes = previous_shapes;
@@ -59,6 +72,7 @@ impl Parser<'_> {
             name,
             parameters,
             locals: parsed_body.locals,
+            local_types,
             constants: parsed_body.constants,
             initializers: parsed_body.initializers,
             body: parsed_body.body,
@@ -73,60 +87,77 @@ impl Parser<'_> {
         column: usize,
     ) -> Result<Vec<Parameter>, Diagnostic> {
         let mut parameters = Vec::new();
-        let mut local_scope = self.scope_variables.clone();
-        for param in split_parameter_list(source) {
-            if param.trim().is_empty() {
-                continue;
+        let mut local_scope = HashSet::new();
+        for group in split_top_level(source, ';') {
+            let mut names = Vec::new();
+            for part in split_top_level(group, ',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    if source.trim().is_empty() {
+                        continue;
+                    }
+                    return Err(diagnostic(line, column, "empty parameter"));
+                }
+                let Some((name_part, type_text)) = part.split_once(':') else {
+                    names.push(part);
+                    continue;
+                };
+                names.push(name_part.trim());
+                let mut type_cursor = self.at + 1;
+                let type_spec = parse_type_spec(
+                    &self.lines,
+                    &mut type_cursor,
+                    type_text.trim(),
+                    &self.type_aliases,
+                    &self.constant_values,
+                    &self.scope_constants,
+                )?;
+                let by_reference = names[0].starts_with("ref ");
+                for name in names.drain(..) {
+                    let name = name.strip_prefix("ref ").unwrap_or(name).trim();
+                    if !valid_identifier(name) || !local_scope.insert(name.to_owned()) {
+                        return Err(diagnostic(
+                            line,
+                            column,
+                            format!("invalid or duplicate parameter `{name}`"),
+                        ));
+                    }
+                    self.scope_variables.insert(name.to_owned());
+                    self.scope_constants.remove(name);
+                    self.variable_types
+                        .insert(name.to_owned(), type_spec.clone());
+                    if let TypeSpec::Array(shape, element_type) = &type_spec {
+                        let default = initial_value_from_spec(element_type, line)?;
+                        self.array_shapes.insert(name.to_owned(), shape.clone());
+                        self.array_defaults.insert(name.to_owned(), default);
+                    }
+                    parameters.push(Parameter {
+                        name: name.to_owned(),
+                        by_reference,
+                        type_spec: type_spec.clone(),
+                    });
+                }
             }
-            let Some((name_part, type_text)) = param.split_once(':') else {
+            if !names.is_empty() {
                 return Err(diagnostic(
                     line,
                     column,
                     "expected `name : type` for parameter",
                 ));
-            };
-            let mut name_part = name_part.trim();
-            let by_reference = name_part.starts_with("ref ");
-            if by_reference {
-                name_part = name_part[4..].trim();
             }
-            if !valid_identifier(name_part) {
-                return Err(diagnostic(line, column, "invalid parameter name"));
-            }
-            let mut type_cursor = self.at + 1;
-            let type_spec = parse_type_spec(
-                &self.lines,
-                &mut type_cursor,
-                type_text.trim(),
-                &self.type_aliases,
-            )?;
-            let param_name = name_part.to_owned();
-            if !local_scope.insert(param_name.clone()) {
-                return Err(diagnostic(
-                    line,
-                    column,
-                    format!("duplicate parameter `{param_name}`"),
-                ));
-            }
-            self.scope_variables.insert(param_name.clone());
-            self.variable_types
-                .insert(param_name.clone(), type_spec.clone());
-            if let TypeSpec::Array(shape, element_type) = &type_spec {
-                let default = initial_value_from_spec(element_type);
-                self.array_shapes.insert(param_name.clone(), shape.clone());
-                self.array_defaults.insert(param_name.clone(), default);
-            }
-            parameters.push(Parameter {
-                name: param_name,
-                by_reference,
-                type_spec,
-            });
         }
         Ok(parameters)
     }
 
-    fn routine_body(&mut self, line: usize) -> Result<RoutineBody, Diagnostic> {
-        let mut local_scope = self.scope_variables.clone();
+    fn routine_body(
+        &mut self,
+        line: usize,
+        parameters: &[Parameter],
+    ) -> Result<RoutineBody, Diagnostic> {
+        let mut local_scope: HashSet<String> = parameters
+            .iter()
+            .map(|parameter| parameter.name.clone())
+            .collect();
         let mut locals = HashMap::new();
         let mut initializers = Vec::new();
         let mut in_local_types = false;
@@ -153,15 +184,19 @@ impl Parser<'_> {
             if in_local_constants {
                 let mut values = self.variables.clone();
                 values.extend(locals.clone());
-                let mut available_constants = self.constants.clone();
-                available_constants.extend(constants.iter().cloned());
+                let mut available_constants = self.scope_constants.clone();
+                if let Some((name, _)) = declaration.split_once('=') {
+                    values.remove(name.trim());
+                    available_constants.remove(name.trim());
+                }
                 let (constant, value, type_spec) = parse_constant_declaration(
                     &declaration,
                     decl_line,
                     &values,
                     &available_constants,
                     &self.type_aliases,
-                )?;
+                )
+                .map_err(|error| self.remap_diagnostic(&declaration, decl_line, 0, error))?;
                 if !local_scope.insert(constant.clone()) {
                     return Err(diagnostic(
                         decl_line,
@@ -169,6 +204,8 @@ impl Parser<'_> {
                         format!("duplicate local constant `{constant}`"),
                     ));
                 }
+                self.reserve_type(&type_spec, 1, decl_line)?;
+                self.constant_values.insert(constant.clone(), value.clone());
                 locals.insert(constant.clone(), value);
                 self.scope_variables.insert(constant.clone());
                 self.scope_constants.insert(constant.clone());
@@ -193,9 +230,20 @@ impl Parser<'_> {
                         format!("invalid or duplicate local `{local}`"),
                     ));
                 }
-                let expression = ExprParser::parse(expression, decl_line)?;
+                let expression = self.expression_at(expression, decl_line, &declaration)?;
+                check_initializer_names(
+                    &expression,
+                    local,
+                    &self.scope_variables,
+                    &self.scope_constants,
+                    decl_line,
+                )?;
+                self.reserve_type(&TypeSpec::Number, 1, decl_line)?;
                 locals.insert(local.to_owned(), Value::Number(0.0));
                 self.scope_variables.insert(local.to_owned());
+                self.scope_constants.remove(local);
+                self.variable_types
+                    .insert(local.to_owned(), TypeSpec::Number);
                 initializers.push((local.to_owned(), expression, true));
                 continue;
             };
@@ -211,6 +259,8 @@ impl Parser<'_> {
                 &mut self.at,
                 type_text.trim(),
                 &self.type_aliases,
+                &self.constant_values,
+                &self.scope_constants,
             )?;
             if in_local_types {
                 for alias in names.split(',').map(str::trim) {
@@ -224,8 +274,9 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            let value = initial_value_from_spec(&type_spec);
             let local_names: Vec<_> = names.split(',').map(str::trim).collect();
+            self.reserve_type(&type_spec, local_names.len(), decl_line)?;
+            let value = initial_value_from_spec(&type_spec, decl_line)?;
             if initializer.is_some() && local_names.len() != 1 {
                 return Err(diagnostic(
                     decl_line,
@@ -243,16 +294,24 @@ impl Parser<'_> {
                 }
                 locals.insert((*local).to_owned(), value.clone());
                 self.scope_variables.insert((*local).to_owned());
+                self.scope_constants.remove(*local);
                 self.variable_types
                     .insert((*local).to_owned(), type_spec.clone());
                 if let TypeSpec::Array(shape, element_type) = &type_spec {
-                    let default = initial_value_from_spec(element_type);
+                    let default = initial_value_from_spec(element_type, decl_line)?;
                     self.array_shapes.insert((*local).to_owned(), shape.clone());
                     self.array_defaults.insert((*local).to_owned(), default);
                 }
             }
             if let Some(initializer) = initializer {
-                let expression = ExprParser::parse(initializer, decl_line)?;
+                let expression = self.expression_at(initializer, decl_line, &declaration)?;
+                check_initializer_names(
+                    &expression,
+                    local_names[0],
+                    &self.scope_variables,
+                    &self.scope_constants,
+                    decl_line,
+                )?;
                 initializers.push((local_names[0].to_owned(), expression, false));
             }
         }

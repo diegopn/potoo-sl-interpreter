@@ -4,7 +4,7 @@
 
 Parses SL declarations, expressions and statements, then evaluates routines, built-ins, variables, storage and assignment targets through a host interface. This document describes the current local implementation and the boundaries future changes should preserve. The interpreter remains an independent Rust crate; IDE adapters and cross-interpreter orchestration belong outside this repository.
 
-- Package: `potoo-sl-interpreter` `0.4.0`
+- Package: `potoo-sl-interpreter` `0.5.0`
 - License: `GPL-3.0-or-later`
 - Repository: https://github.com/diegopn/potoo-sl-interpreter
 - Executable target(s):

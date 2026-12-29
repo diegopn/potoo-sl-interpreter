@@ -175,7 +175,19 @@ impl<H: Host> Runtime<'_, '_, H> {
                     .ok()
                     .filter(|count| *count <= 1_000_000)
                     .ok_or_else(|| runtime_error("`strdup` count must be between 0 and 1000000"))?;
-                Value::String(text.repeat(count))
+                let size = text
+                    .len()
+                    .checked_mul(count)
+                    .filter(|size| *size <= MAX_STRING_BYTES)
+                    .ok_or_else(|| runtime_error("`strdup` result exceeds the 16 MiB limit"))?;
+                let mut result = String::new();
+                result
+                    .try_reserve_exact(size)
+                    .map_err(|_| runtime_error("cannot allocate string"))?;
+                for _ in 0..count {
+                    result.push_str(text);
+                }
+                Value::String(result)
             }
             "substr" if (2..=3).contains(&values.len()) => {
                 let text = string_value(&values[0], "`substr` first argument")?;
@@ -238,6 +250,9 @@ impl<H: Host> Runtime<'_, '_, H> {
                 )));
             }
         };
+        if matches!(&value, Value::Number(number) if !number.is_finite()) {
+            return Err(runtime_error("numeric result is not finite"));
+        }
         Ok(BuiltinCall::Function(value))
     }
 
@@ -259,17 +274,21 @@ impl<H: Host> Runtime<'_, '_, H> {
             )));
         }
         let first_target = expression_target(&args[0])?;
-        let first = self.target_value(vars, &first_target)?;
+        self.reject_constant_write(&first_target)?;
+        let first_target = self.resolve_target(vars, &first_target)?;
+        let first = self.read_target(vars, &first_target)?;
         if is_swap {
             let second_target = expression_target(&args[1])?;
-            let second = self.target_value(vars, &second_target)?;
+            self.reject_constant_write(&second_target)?;
+            let second_target = self.resolve_target(vars, &second_target)?;
+            let second = self.read_target(vars, &second_target)?;
             if !same_kind(&first, &second) {
                 return Err(runtime_error(
                     "`swap` arguments must have the same type and shape",
                 ));
             }
-            self.assign(vars, &first_target, second)?;
-            self.assign(vars, &second_target, first)?;
+            self.write_resolved(vars, &first_target, second)?;
+            self.write_resolved(vars, &second_target, first)?;
             return Ok(BuiltinCall::Procedure);
         }
         let amount = if args.len() == 2 {
@@ -283,7 +302,10 @@ impl<H: Host> Runtime<'_, '_, H> {
         } else {
             current - amount
         };
-        self.assign(vars, &first_target, Value::Number(updated))?;
+        if !updated.is_finite() {
+            return Err(runtime_error("numeric result is not finite"));
+        }
+        self.write_resolved(vars, &first_target, Value::Number(updated))?;
         Ok(BuiltinCall::Function(Value::Number(updated)))
     }
 }

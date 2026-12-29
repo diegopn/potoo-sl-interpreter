@@ -54,11 +54,13 @@ This Rust package is part of the Potoo IDE ecosystem and is distributed independ
 - String functions `ascii`, `lower`, `ord`, `pos`, `strdup`, `strlen`, `substr`, and `upper`, plus numeric conversion/formatting with `str` and `val`.
 - `alen`, `ifval`, `inc`, `dec`, `intercambiar`/`swap`, `max`, `min`, `random`, `pcount`, `paramval`, and `sec`.
 
-Array bounds, invalid types, undefined names, division by zero, and execution-limit failures return runtime errors. Input and output are provided by the embedding host; the CLI connects them to standard input and output. The `Host::environment` hook covers release-dependent terminal and file services, key input, `runcmd`, and reference outputs from screen queries. `set_ifs` and `set_ofs` are interpreted directly, including array input and display formatting. `ord` uses the reference's byte-table range and rejects characters outside it; `set_stdout` accepts only the documented `wt` and `at` modes.
+The parser checks names, types, and routine signatures in every branch before execution. Array bounds, division by zero, and execution-limit failures return runtime errors. Input and output are provided by the embedding host. The CLI uses standard streams and supports switching to files with `set_stdin` and `set_stdout`. The `Host::environment` hook covers release-dependent terminal and file services, key input, `runcmd`, and reference outputs from screen queries. `set_ifs` and `set_ofs` are interpreted directly, including array input and display formatting. `ord` uses the reference's byte-table range and rejects characters outside it; `set_stdout` accepts only the documented `wt` and `at` modes.
+
+The profile also accepts `numeric`, `string`, and `boolean` as type aliases and `!=` as an inequality operator. The logical operators also accept `&&`, `||`, and `!`. Strings use Unicode characters, while `ord` and `ascii` are limited to the range 0–255. `sec()` uses Unix epoch seconds, following the 2004 reference.
 
 ## Current limits
 
-`beep`, `cls`, `eof`, `get_*`, `readkey`, `set_stdin`, `set_stdout`, and `runcmd` require host services; the default CLI host only supports `terminar`. Inferred declarations are limited to primitive values, as specified by the official SL portal. The official site distinguishes historical language details from behavior supported by individual SLE releases, so exact compatibility for those runtime-specific areas remains edition-dependent.
+Interactive key input, screen queries and adjustments, and `runcmd` require a host that provides those services. The CLI supports file switching, `terminar`, and clearing an interactive terminal. Passing an empty path to `set_stdin` or `set_stdout` restores the corresponding standard stream. Failed opens leave the current stream in place. Redirected input makes `readkey` return zero. Screen changes have no effect on redirected output, and `get_curpos` returns zero coordinates. The CLI supports `beep` as a pause with an optional terminal bell, whose frequency depends on the terminal. End of input is reported by `eof()` without changing targets on an incomplete read. Inferred declarations are limited to primitive values, as specified by the official SL portal. Values have a 32 MiB logical allocation budget and strings are limited to 16 MiB. These limits exclude allocator overhead and temporary interpreter copies. Type nesting and routine recursion are bounded to protect the host. The official site distinguishes historical language details from behavior supported by individual SLE releases, so exact compatibility for those runtime-specific areas remains edition-dependent.
 
 See [reference coverage](REFERENCE-COVERAGE.md) for the source-by-source feature matrix.
 
@@ -92,7 +94,7 @@ cargo run --locked -- example.sl
 potoo-sl example.sl
 ```
 
-The CLI reads a UTF-8 source file, passes trailing command-line arguments to `pcount`/`paramval`, and uses standard input/output for `leer` and `imprimir`.
+The CLI reads a UTF-8 source file, passes trailing command-line arguments to `pcount`/`paramval`, and uses standard input/output for `leer` and `imprimir` until switched to a file.
 
 ## Install a prebuilt runner
 

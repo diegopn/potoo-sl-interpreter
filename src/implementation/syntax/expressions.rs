@@ -6,6 +6,8 @@ pub(super) struct ExprParser {
     tokens: Vec<Token>,
     at: usize,
     line: usize,
+    depth: usize,
+    operators: usize,
 }
 
 impl ExprParser {
@@ -14,6 +16,8 @@ impl ExprParser {
             tokens: expression_tokens(source, line)?,
             at: 0,
             line,
+            depth: 0,
+            operators: 0,
         };
         let expression = parser.expression(0)?;
         if parser.current().kind != TokenKind::Eof {
@@ -23,8 +27,23 @@ impl ExprParser {
     }
 
     fn expression(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
+        if self.depth >= 32 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = self.expression_inner(min_precedence);
+        self.depth -= 1;
+        result
+    }
+    fn expression_inner(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
         let mut left = self.prefix()?;
         loop {
+            if self.current().kind == TokenKind::Dot || self.current().kind == TokenKind::LBracket {
+                self.operators += 1;
+                if self.operators > 128 {
+                    return Err(self.error("expression size limit exceeded"));
+                }
+            }
             if self.take(&TokenKind::Dot) {
                 let token = self.current().clone();
                 let TokenKind::Name(field) = token.kind else {
@@ -56,6 +75,10 @@ impl ExprParser {
             };
             if precedence < min_precedence {
                 break;
+            }
+            self.operators += 1;
+            if self.operators > 128 {
+                return Err(self.error("expression size limit exceeded"));
             }
             self.at += 1;
             let right = self.expression(precedence + u8::from(!right_assoc))?;
@@ -185,7 +208,7 @@ impl ExprParser {
             T::Star => (Op::Mul, 5, false),
             T::Slash => (Op::Div, 5, false),
             T::Percent => (Op::Mod, 5, false),
-            T::Caret => (Op::Pow, 6, false),
+            T::Caret => (Op::Pow, 6, true),
             _ => return None,
         };
         Some(result)
