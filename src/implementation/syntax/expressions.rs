@@ -6,6 +6,8 @@ pub(super) struct ExprParser {
     tokens: Vec<Token>,
     at: usize,
     line: usize,
+    depth: usize,
+    operators: usize,
 }
 
 impl ExprParser {
@@ -14,6 +16,8 @@ impl ExprParser {
             tokens: expression_tokens(source, line)?,
             at: 0,
             line,
+            depth: 0,
+            operators: 0,
         };
         let expression = parser.expression(0)?;
         if parser.current().kind != TokenKind::Eof {
@@ -23,8 +27,23 @@ impl ExprParser {
     }
 
     fn expression(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
+        if self.depth >= 32 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = self.expression_inner(min_precedence);
+        self.depth -= 1;
+        result
+    }
+    fn expression_inner(&mut self, min_precedence: u8) -> Result<Expr, Diagnostic> {
         let mut left = self.prefix()?;
         loop {
+            if self.current().kind == TokenKind::Dot || self.current().kind == TokenKind::LBracket {
+                self.operators += 1;
+                if self.operators > 128 {
+                    return Err(self.error("expression size limit exceeded"));
+                }
+            }
             if self.take(&TokenKind::Dot) {
                 let token = self.current().clone();
                 let TokenKind::Name(field) = token.kind else {
@@ -51,13 +70,37 @@ impl ExprParser {
                 };
                 continue;
             }
+            if self.current().kind == TokenKind::Assign {
+                return Err(self.error("use `==` for equality in SL; `=` is for assignment"));
+            }
+            if let TokenKind::Name(word) = &self.current().kind {
+                let replacement = match word.as_str() {
+                    "y" => Some("and"),
+                    "o" => Some("or"),
+                    _ => None,
+                };
+                if let Some(replacement) = replacement {
+                    return Err(self.error(&format!(
+                        "use `{replacement}` instead of `{word}` for logical operations in SL"
+                    )));
+                }
+            }
             let Some((operator, precedence, right_assoc)) = self.operator() else {
                 break;
             };
             if precedence < min_precedence {
                 break;
             }
+            self.operators += 1;
+            if self.operators > 128 {
+                return Err(self.error("expression size limit exceeded"));
+            }
             self.at += 1;
+            if matches!(self.current().kind, TokenKind::Plus | TokenKind::Minus) {
+                return Err(self.error(
+                    "parenthesize a signed operand after a binary operator, for example 3 + (-2)",
+                ));
+            }
             let right = self.expression(precedence + u8::from(!right_assoc))?;
             left = Expr::Binary(Box::new(left), operator, Box::new(right));
         }
@@ -75,14 +118,6 @@ impl ExprParser {
                 self.at += 1;
                 Ok(Expr::String(text))
             }
-            TokenKind::Name(name) if is_word(&name, "true") || is_word(&name, "verdadero") => {
-                self.at += 1;
-                Ok(Expr::Boolean(true))
-            }
-            TokenKind::Name(name) if is_word(&name, "false") || is_word(&name, "falso") => {
-                self.at += 1;
-                Ok(Expr::Boolean(false))
-            }
             TokenKind::Name(name) if name == "TRUE" || name == "SI" => {
                 self.at += 1;
                 Ok(Expr::Boolean(true))
@@ -91,7 +126,22 @@ impl ExprParser {
                 self.at += 1;
                 Ok(Expr::Boolean(false))
             }
-            TokenKind::Name(name) if is_word(&name, "not") || is_word(&name, "no") => {
+            TokenKind::Name(name)
+                if name == "no"
+                    && self
+                        .tokens
+                        .get(self.at + 1)
+                        .is_some_and(|next| match &next.kind {
+                            TokenKind::Name(word) => {
+                                !matches!(word.as_str(), "and" | "or" | "y" | "o")
+                            }
+                            TokenKind::Number(_) | TokenKind::String(_) => true,
+                            _ => false,
+                        }) =>
+            {
+                Err(self.error("use `not` for logical negation in SL; `no` is an identifier"))
+            }
+            TokenKind::Name(name) if is_word(&name, "not") => {
                 self.at += 1;
                 Ok(Expr::Unary(Unary::Not, Box::new(self.expression(3)?)))
             }
@@ -172,8 +222,10 @@ impl ExprParser {
     fn operator(&self) -> Option<(Op, u8, bool)> {
         use TokenKind as T;
         let result = match &self.current().kind {
-            T::Name(word) if is_word(word, "or") || is_word(word, "o") => (Op::Or, 1, false),
-            T::Name(word) if is_word(word, "and") || is_word(word, "y") => (Op::And, 2, false),
+            T::Name(word) if is_word(word, "or") => (Op::Or, 1, false),
+            T::Name(word) if is_word(word, "and") => (Op::And, 2, false),
+            T::ShortAnd => (Op::ShortAnd, 2, false),
+            T::ShortOr => (Op::ShortOr, 1, false),
             T::Eq => (Op::Eq, 3, false),
             T::Ne => (Op::Ne, 3, false),
             T::Lt => (Op::Lt, 3, false),
@@ -185,7 +237,7 @@ impl ExprParser {
             T::Star => (Op::Mul, 5, false),
             T::Slash => (Op::Div, 5, false),
             T::Percent => (Op::Mod, 5, false),
-            T::Caret => (Op::Pow, 6, false),
+            T::Caret => (Op::Pow, 6, true),
             _ => return None,
         };
         Some(result)

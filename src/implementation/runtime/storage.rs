@@ -1,14 +1,63 @@
 use super::*;
 
 impl<H: Host> Runtime<'_, '_, H> {
+    pub(super) fn resolve_target(
+        &mut self,
+        vars: &mut HashMap<String, Value>,
+        target: &Target,
+    ) -> Result<Target, RuntimeError> {
+        let indices = |runtime: &mut Self, vars: &mut HashMap<String, Value>, indices: &[Expr]| {
+            indices
+                .iter()
+                .map(|index| {
+                    runtime
+                        .evaluate(vars, index)
+                        .and_then(number)
+                        .and_then(|index| checked_integer(index, "index"))
+                        .map(|index| Expr::Number(index as f64))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        match target {
+            Target::Variable(name) => Ok(self
+                .bindings
+                .last()
+                .and_then(|scope| scope.get(name))
+                .map_or_else(|| target.clone(), |binding| binding.target.clone())),
+            Target::Index(name, subscripts) => {
+                let base = self.resolve_target(vars, &Target::Variable(name.clone()))?;
+                let subscripts = indices(self, vars, subscripts)?;
+                Ok(match base {
+                    Target::Variable(name) => Target::Index(name, subscripts),
+                    base => Target::NestedIndex(Box::new(base), subscripts),
+                })
+            }
+            Target::Field(base, name) => Ok(Target::Field(
+                Box::new(self.resolve_target(vars, base)?),
+                name.clone(),
+            )),
+            Target::NestedIndex(base, subscripts) => {
+                let base = self.resolve_target(vars, base)?;
+                let subscripts = indices(self, vars, subscripts)?;
+                Ok(Target::NestedIndex(Box::new(base), subscripts))
+            }
+        }
+    }
+
     pub(super) fn target_value(
         &mut self,
         vars: &mut HashMap<String, Value>,
         target: &Target,
     ) -> Result<Value, RuntimeError> {
-        if let Some(aliased) = self.aliased_target(target) {
-            return self.target_value(vars, &aliased);
-        }
+        let target = self.resolve_target(vars, target)?;
+        self.read_target(vars, &target)
+    }
+
+    pub(super) fn read_target(
+        &mut self,
+        vars: &mut HashMap<String, Value>,
+        target: &Target,
+    ) -> Result<Value, RuntimeError> {
         match target {
             Target::Variable(name) => vars
                 .get(name)
@@ -23,11 +72,8 @@ impl<H: Host> Runtime<'_, '_, H> {
                     if indices.len() != 1 {
                         return Err(runtime_error("a string index takes one position"));
                     }
-                    let index = to_index(number(self.evaluate(vars, &indices[0])?)?)?;
-                    let character = text.chars().nth(index - 1).ok_or_else(|| {
-                        runtime_error(format!("string index {index} out of bounds"))
-                    })?;
-                    return Ok(Value::String(character.to_string()));
+                    let index = number(self.evaluate(vars, &indices[0])?)?;
+                    return Ok(Value::String(string_at(&text, index)?));
                 }
                 let mut value = value;
                 for expr in indices {
@@ -42,16 +88,19 @@ impl<H: Host> Runtime<'_, '_, H> {
                 Ok(value)
             }
             Target::Field(base, field) => {
-                let value = self.target_value(vars, base)?;
+                let value = self.read_target(vars, base)?;
                 record_field(&value, field)
                     .cloned()
                     .ok_or_else(|| runtime_error(format!("unknown record field '{field}'")))
             }
             Target::NestedIndex(base, indices) => {
-                let mut value = self.target_value(vars, base)?;
+                let mut value = self.read_target(vars, base)?;
                 for expression in indices {
-                    let index = to_index(number(self.evaluate(vars, expression)?)?)?;
-                    value = indexed_value(value, index)?;
+                    let index = number(self.evaluate(vars, expression)?)?;
+                    value = match value {
+                        Value::String(text) => Value::String(string_at(&text, index)?),
+                        value => indexed_value(value, to_index(index)?)?,
+                    };
                 }
                 Ok(value)
             }
@@ -64,10 +113,81 @@ impl<H: Host> Runtime<'_, '_, H> {
         target: &Target,
         replacement: Value,
     ) -> Result<(), RuntimeError> {
-        if let Some(aliased) = self.aliased_target(target) {
-            return self.assign(vars, &aliased, replacement);
-        }
         self.reject_constant_write(target)?;
+        let mut types = HashMap::new();
+        let name =
+            target_root_name(target).ok_or_else(|| runtime_error("invalid assignment target"))?;
+        let spec = self
+            .type_scopes
+            .last()
+            .and_then(|scope| scope.get(name))
+            .or_else(|| self.global_types.get(name))
+            .ok_or_else(|| runtime_error(format!("undefined variable `{name}`")))?;
+        types.insert(name.to_owned(), spec.clone());
+        let spec = type_of_target(target, &types)
+            .ok_or_else(|| runtime_error("invalid assignment target"))?;
+        let replacement = coerce_to_spec(&spec, replacement)?;
+        let target = self.resolve_target(vars, target)?;
+        self.write_resolved(vars, &target, replacement)
+    }
+
+    pub(super) fn write_resolved(
+        &mut self,
+        vars: &mut HashMap<String, Value>,
+        target: &Target,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        self.check_write_budget(vars, target, &value)?;
+        if matches!(
+            value,
+            Value::Array(_) | Value::Record(_) | Value::ArrayLiteral { .. }
+        ) {
+            self.write_dimensioned(vars, target, value)
+        } else {
+            self.assign_scalar(vars, target, value)
+        }
+    }
+
+    pub(super) fn check_write_budget(
+        &mut self,
+        vars: &mut HashMap<String, Value>,
+        target: &Target,
+        value: &Value,
+    ) -> Result<(), RuntimeError> {
+        if matches!(
+            value,
+            Value::String(_) | Value::Array(_) | Value::Record(_) | Value::ArrayLiteral { .. }
+        ) {
+            let previous = self.read_target(vars, target)?;
+            let occupied = vars
+                .values()
+                .try_fold(0usize, |total, value| {
+                    total
+                        .checked_add(value_bytes(value)?)
+                        .ok_or_else(|| "memory accounting overflow".to_owned())
+                })
+                .map_err(runtime_error)?;
+            let previous = value_bytes(&previous).map_err(runtime_error)?;
+            let replacement = value_bytes(&value).map_err(runtime_error)?;
+            if occupied
+                .saturating_sub(previous)
+                .checked_add(replacement)
+                .is_none_or(|total| total > crate::implementation::memory::MAX_VALUE_BYTES)
+            {
+                return Err(runtime_error(
+                    "program values exceed the 32 MiB allocation limit",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn assign_scalar(
+        &mut self,
+        vars: &mut HashMap<String, Value>,
+        target: &Target,
+        replacement: Value,
+    ) -> Result<(), RuntimeError> {
         match target {
             Target::Variable(name) => {
                 let current = vars
@@ -78,6 +198,29 @@ impl<H: Host> Runtime<'_, '_, H> {
                 Ok(())
             }
             Target::Index(name, indices) => {
+                if let Some(Value::String(text)) = vars.get(name).cloned() {
+                    if indices.len() != 1 {
+                        return Err(runtime_error("a string index takes one position"));
+                    }
+                    let index = number(self.evaluate(vars, &indices[0])?)?;
+                    let Value::String(replacement) = replacement else {
+                        return Err(runtime_error("a string index accepts a character string"));
+                    };
+                    let mut chars = replacement.chars();
+                    let Some(character) = chars.next() else {
+                        return Err(runtime_error("a string index needs one character"));
+                    };
+                    if chars.next().is_some() {
+                        return Err(runtime_error("a string index needs one character"));
+                    }
+                    if let Some(position) = string_position(index)? {
+                        if let Some(updated) = replace_string_character(&text, position, character)
+                        {
+                            vars.insert(name.clone(), Value::String(updated));
+                        }
+                    }
+                    return Ok(());
+                }
                 let index_values = indices
                     .iter()
                     .map(|expr| {
@@ -86,35 +229,13 @@ impl<H: Host> Runtime<'_, '_, H> {
                             .and_then(to_index)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                if let Some(Value::String(text)) = vars.get(name).cloned() {
-                    if index_values.len() != 1 {
-                        return Err(runtime_error("a string index takes one position"));
-                    }
-                    let Value::String(replacement) = replacement else {
-                        return Err(runtime_error("a string index accepts a character string"));
-                    };
-                    let mut replacement_chars = replacement.chars();
-                    let Some(character) = replacement_chars.next() else {
-                        return Err(runtime_error("a string index needs one character"));
-                    };
-                    if replacement_chars.next().is_some() {
-                        return Err(runtime_error("a string index needs one character"));
-                    }
-                    let position = index_values[0];
-                    let updated =
-                        replace_string_character(&text, position, character).ok_or_else(|| {
-                            runtime_error(format!("string index {position} out of bounds"))
-                        })?;
-                    vars.insert(name.clone(), Value::String(updated));
-                    return Ok(());
-                }
                 let array = vars
                     .get_mut(name)
                     .ok_or_else(|| runtime_error(format!("undefined array `{name}`")))?;
                 set_nested(array, &index_values, replacement)
             }
             Target::Field(base, field) => {
-                let mut parent = self.target_value(vars, base)?;
+                let mut parent = self.read_target(vars, base)?;
                 let Value::Record(fields) = &mut parent else {
                     return Err(runtime_error("field access requires a record"));
                 };
@@ -124,9 +245,18 @@ impl<H: Host> Runtime<'_, '_, H> {
                     .ok_or_else(|| runtime_error(format!("unknown record field '{field}'")))?;
                 let current = fields[position].1.clone();
                 fields[position].1 = coerce_like(&current, replacement)?;
-                self.assign(vars, base, parent)
+                self.assign_scalar(vars, base, parent)
             }
             Target::NestedIndex(base, indices) => {
+                let mut parent = self.read_target(vars, base)?;
+                if let Value::String(text) = &mut parent {
+                    if indices.len() != 1 {
+                        return Err(runtime_error("a string index takes one position"));
+                    }
+                    let index = number(self.evaluate(vars, &indices[0])?)?;
+                    replace_string_at(text, index, replacement)?;
+                    return self.assign_scalar(vars, base, parent);
+                }
                 let positions = indices
                     .iter()
                     .map(|expression| {
@@ -135,23 +265,18 @@ impl<H: Host> Runtime<'_, '_, H> {
                             .and_then(to_index)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut parent = self.target_value(vars, base)?;
                 set_nested(&mut parent, &positions, replacement)?;
-                self.assign(vars, base, parent)
+                self.assign_scalar(vars, base, parent)
             }
         }
     }
 
-    pub(super) fn assign_dimensioned(
+    pub(super) fn write_dimensioned(
         &mut self,
         vars: &mut HashMap<String, Value>,
         target: &Target,
         replacement: Value,
     ) -> Result<(), RuntimeError> {
-        if let Some(aliased) = self.aliased_target(target) {
-            return self.assign_dimensioned(vars, &aliased, replacement);
-        }
-        self.reject_constant_write(target)?;
         match target {
             Target::Variable(name) => {
                 if !vars.contains_key(name) {
@@ -161,7 +286,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                 Ok(())
             }
             Target::Field(base, field) => {
-                let mut parent = self.target_value(vars, base)?;
+                let mut parent = self.read_target(vars, base)?;
                 let Value::Record(fields) = &mut parent else {
                     return Err(runtime_error("field access requires a record"));
                 };
@@ -170,7 +295,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     .position(|(name, _)| name == field)
                     .ok_or_else(|| runtime_error(format!("unknown record field '{field}'")))?;
                 fields[position].1 = replacement;
-                self.assign_dimensioned(vars, base, parent)
+                self.write_dimensioned(vars, base, parent)
             }
             Target::Index(name, indices) => {
                 let positions = indices
@@ -195,9 +320,9 @@ impl<H: Host> Runtime<'_, '_, H> {
                             .and_then(to_index)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut parent = self.target_value(vars, base)?;
+                let mut parent = self.read_target(vars, base)?;
                 set_nested_unchecked(&mut parent, &positions, replacement)?;
-                self.assign_dimensioned(vars, base, parent)
+                self.write_dimensioned(vars, base, parent)
             }
         }
     }

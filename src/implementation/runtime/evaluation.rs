@@ -23,8 +23,11 @@ impl<H: Host> Runtime<'_, '_, H> {
             Expr::NestedIndex(base, indices) => {
                 let mut value = self.evaluate(vars, base)?;
                 for expression in indices {
-                    let index = to_index(number(self.evaluate(vars, expression)?)?)?;
-                    value = indexed_value(value, index)?;
+                    let index = number(self.evaluate(vars, expression)?)?;
+                    value = match value {
+                        Value::String(text) => Value::String(string_at(&text, index)?),
+                        value => indexed_value(value, to_index(index)?)?,
+                    };
                 }
                 Ok(value)
             }
@@ -47,24 +50,33 @@ impl<H: Host> Runtime<'_, '_, H> {
             }
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(vars, left)?;
-                if matches!(op, Op::And) && !boolean(left.clone())? {
+                if matches!(op, Op::ShortAnd) && !boolean(left.clone())? {
                     return Ok(Value::Boolean(false));
                 }
-                if matches!(op, Op::Or) && boolean(left.clone())? {
+                if matches!(op, Op::ShortOr) && boolean(left.clone())? {
                     return Ok(Value::Boolean(true));
                 }
                 let right = self.evaluate(vars, right)?;
                 binary(left, *op, right)
             }
-            Expr::Call(name, args, _) => match self.call_builtin(vars, name, args)? {
-                BuiltinCall::Function(value) => Ok(value),
-                BuiltinCall::Procedure => Err(runtime_error(format!(
-                    "procedure `{name}` cannot be used as an expression"
-                ))),
-                BuiltinCall::NotBuiltin => self
-                    .call_routine(vars, name, args, true)?
-                    .ok_or_else(|| runtime_error(format!("function `{name}` returned no value"))),
-            },
+            Expr::Call(name, args, _) => {
+                let result = match self.call_builtin(vars, name, args)? {
+                    BuiltinCall::Function(value) => Ok(value),
+                    BuiltinCall::Procedure => Err(runtime_error(format!(
+                        "procedure `{name}` cannot be used as an expression"
+                    ))),
+                    BuiltinCall::NotBuiltin => {
+                        self.call_routine(vars, name, args, true)?.ok_or_else(|| {
+                            runtime_error(format!("function `{name}` returned no value"))
+                        })
+                    }
+                };
+                if self.terminated {
+                    Err(runtime_error("program terminated"))
+                } else {
+                    result
+                }
+            }
         }
     }
 }

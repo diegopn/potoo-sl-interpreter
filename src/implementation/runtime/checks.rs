@@ -20,6 +20,13 @@ pub(in crate::implementation) fn validate_constant_reference_arguments(
     }
     for routine in program.routines.values() {
         let mut constants = program.constants.clone();
+        for name in routine
+            .locals
+            .keys()
+            .chain(routine.parameters.iter().map(|parameter| &parameter.name))
+        {
+            constants.remove(name);
+        }
         constants.extend(routine.constants.iter().cloned());
         for (_, expression, _) in &routine.initializers {
             check_expr_constant_reference_arguments(
@@ -66,7 +73,7 @@ pub(super) fn check_block_constant_reference_arguments(
                     diagnostics,
                 );
             }
-            Stmt::Read(_) | Stmt::Return(None) => {}
+            Stmt::Read(_) | Stmt::Return(None) | Stmt::ExitLoop => {}
             Stmt::Print(expressions) => {
                 for expression in expressions {
                     check_expr_constant_reference_arguments(

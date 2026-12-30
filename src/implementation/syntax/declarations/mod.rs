@@ -1,9 +1,30 @@
 use super::expressions::{ExprParser, is_word};
-use super::runtime::targets::target_from_expression;
 use super::runtime::{binary, boolean, number};
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn record_symbol(
+        &mut self,
+        line: usize,
+        source: &str,
+        name: &str,
+        spec: &TypeSpec,
+        is_constant: bool,
+    ) {
+        let column = self
+            .source_columns
+            .get(&(line, source.to_owned()))
+            .copied()
+            .unwrap_or(1);
+        if let Some(declarations) = &mut self.declarations {
+            let mut info = SourceInfo::new(SourceConstruct::VariableDeclaration, None);
+            info.column = column;
+            info.variables
+                .push(inspection::symbol(name, spec, is_constant, false));
+            declarations.push((line, info));
+        }
+    }
+
     pub(super) fn declare_constant(&mut self, source: &str, line: usize) -> Result<(), Diagnostic> {
         let (name, value, type_spec) = parse_constant_declaration(
             source,
@@ -12,6 +33,9 @@ impl Parser<'_> {
             &self.constants,
             &self.type_aliases,
         )?;
+        self.reserve_type(&type_spec, 1, line)?;
+        self.record_symbol(line, source, &name, &type_spec, true);
+        self.constant_values.insert(name.clone(), value.clone());
         self.variables.insert(name.clone(), value);
         self.variable_types.insert(name.clone(), type_spec);
         self.constants.insert(name.clone());
@@ -24,8 +48,10 @@ impl Parser<'_> {
         names: &str,
         type_spec: TypeSpec,
         line: usize,
+        source: &str,
     ) -> Result<(), Diagnostic> {
-        let value = initial_value_from_spec(&type_spec);
+        self.reserve_type(&type_spec, names.split(',').count(), line)?;
+        let value = initial_value_from_spec(&type_spec, line)?;
         for name in names.split(',').map(str::trim) {
             if name.is_empty() || !valid_identifier(name) {
                 return Err(diagnostic(line, 1, format!("invalid identifier `{name}`")));
@@ -41,11 +67,12 @@ impl Parser<'_> {
                     format!("duplicate declaration `{name}`"),
                 ));
             }
+            self.record_symbol(line, source, name, &type_spec, false);
             self.scope_variables.insert(name.to_owned());
             self.variable_types
                 .insert(name.to_owned(), type_spec.clone());
             if let TypeSpec::Array(shape, element_type) = &type_spec {
-                let element = initial_value_from_spec(element_type);
+                let element = initial_value_from_spec(element_type, line)?;
                 self.array_shapes.insert(name.to_owned(), shape.clone());
                 self.array_defaults.insert(name.to_owned(), element);
             }
@@ -73,55 +100,47 @@ pub(super) fn call_arguments(source: &str, line: usize) -> Result<Vec<String>, V
         return Err(vec![diagnostic(line, source.len(), "expected `)`")]);
     }
     let body = &source[open + 1..source.trim_end().len() - 1];
-    Ok(split_top_level(body, ',')
+    if body.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let arguments = split_top_level(body, ',');
+    if arguments.iter().any(|argument| argument.trim().is_empty()) {
+        return Err(vec![diagnostic(line, open + 2, "empty argument")]);
+    }
+    Ok(arguments
         .into_iter()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .collect::<Vec<_>>())
+        .collect())
 }
 
 pub(super) fn split_top_level(source: &str, delimiter: char) -> Vec<&str> {
     let mut result = Vec::new();
-    let (mut start, mut depth, mut quote) = (0, 0_i32, false);
-    for (i, c) in source.char_indices() {
-        if c == '"' {
-            quote = !quote;
-        } else if !quote {
+    let (mut start, mut depth, mut quote, mut escaped) = (0, 0_i32, None, false);
+    for (index, c) in source.char_indices() {
+        if let Some(quoted) = quote {
+            if escaped {
+                escaped = false;
+            } else if c as u32 == 92 {
+                escaped = true;
+            } else if c == quoted {
+                quote = None;
+            }
+        } else if c == '"' || c as u32 == 39 {
+            quote = Some(c);
+        } else {
             match c {
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' => depth -= 1,
                 _ if c == delimiter && depth == 0 => {
-                    result.push(&source[start..i]);
-                    start = i + c.len_utf8();
+                    result.push(&source[start..index]);
+                    start = index + c.len_utf8();
                 }
                 _ => {}
             }
         }
     }
     result.push(&source[start..]);
-    result
-}
-
-pub(super) fn split_parameter_list(source: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    let (mut start, mut depth, mut quote) = (0, 0_i32, false);
-    for (index, character) in source.char_indices() {
-        if character == '"' || character == '\'' {
-            quote = !quote;
-        } else if !quote {
-            match character {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth -= 1,
-                ',' | ';' if depth == 0 => {
-                    result.push(source[start..index].trim().to_owned());
-                    start = index + character.len_utf8();
-                }
-                _ => {}
-            }
-        }
-    }
-    result.push(source[start..].trim().to_owned());
     result
 }
 
@@ -134,7 +153,7 @@ pub(super) fn assignment_position(source: &str) -> Option<usize> {
             match c {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
-                '=' if depth == 0 => {
+                _ if depth == 0 && source[i..].starts_with(crate::ASSIGNMENT_OPERATOR) => {
                     if source.as_bytes().get(i + 1) == Some(&b'=')
                         || i > 0 && matches!(source.as_bytes()[i - 1], b'<' | b'>' | b'=')
                     {
@@ -147,12 +166,6 @@ pub(super) fn assignment_position(source: &str) -> Option<usize> {
         }
     }
     None
-}
-
-pub(super) fn parse_target(source: &str, line: usize) -> Result<Target, Diagnostic> {
-    let expression = ExprParser::parse(source, line)?;
-    target_from_expression(&expression)
-        .ok_or_else(|| diagnostic(line, 1, "invalid assignment target"))
 }
 
 pub(super) fn strip_parentheses(source: &str) -> &str {

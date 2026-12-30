@@ -51,7 +51,10 @@ pub(in crate::implementation) fn type_of_target(
     }
 }
 
-pub(super) fn indexed_type(type_spec: TypeSpec, dimensions: usize) -> Option<TypeSpec> {
+pub(in crate::implementation) fn indexed_type(
+    type_spec: TypeSpec,
+    dimensions: usize,
+) -> Option<TypeSpec> {
     match type_spec {
         TypeSpec::Array(shape, element) if dimensions > 0 && dimensions <= shape.len() => {
             if dimensions == shape.len() {

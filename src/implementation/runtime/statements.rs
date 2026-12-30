@@ -18,7 +18,19 @@ impl<H: Host> Runtime<'_, '_, H> {
                         "initializer for `{name}` must produce a primitive value"
                     )));
                 }
-                vars.insert(name.clone(), value);
+                let target = self.resolve_target(vars, &Target::Variable(name.clone()))?;
+                self.check_write_budget(vars, &target, &value)?;
+                self.write_dimensioned(vars, &target, value.clone())?;
+                let spec = match value {
+                    Value::Number(_) => TypeSpec::Number,
+                    Value::String(_) => TypeSpec::String,
+                    _ => TypeSpec::Boolean,
+                };
+                if let Some(types) = self.type_scopes.last_mut() {
+                    types.insert(name.clone(), spec);
+                } else {
+                    self.global_types.insert(name.clone(), spec);
+                }
             } else {
                 self.assign(vars, &Target::Variable(name.clone()), value)?;
             }
@@ -27,36 +39,24 @@ impl<H: Host> Runtime<'_, '_, H> {
     }
 
     pub(super) fn is_constant(&self, name: &str) -> bool {
-        self.constant_scopes
-            .iter()
-            .any(|scope| scope.contains(name))
+        self.bindings
+            .last()
+            .and_then(|scope| scope.get(name))
+            .map_or_else(
+                || self.program.constants.contains(name),
+                |binding| binding.constant,
+            )
     }
 
     pub(super) fn reject_constant_write(&self, target: &Target) -> Result<(), RuntimeError> {
-        if let Some(name) = target_root_name(target) {
-            if self.is_constant(name) {
-                return Err(runtime_error(format!(
-                    "constant `{name}` cannot be modified"
-                )));
-            }
+        if let Some(name) = target_root_name(target)
+            && self.is_constant(name)
+        {
+            return Err(runtime_error(format!(
+                "constant `{name}` cannot be modified"
+            )));
         }
         Ok(())
-    }
-
-    pub(super) fn aliased_target(&self, target: &Target) -> Option<Target> {
-        match target {
-            Target::Variable(name) => self.references.get(name).cloned(),
-            Target::Index(name, indices) => self
-                .references
-                .get(name)
-                .map(|base| Target::NestedIndex(Box::new(base.clone()), indices.clone())),
-            Target::Field(base, field) => self
-                .aliased_target(base)
-                .map(|base| Target::Field(Box::new(base), field.clone())),
-            Target::NestedIndex(base, indices) => self
-                .aliased_target(base)
-                .map(|base| Target::NestedIndex(Box::new(base), indices.clone())),
-        }
     }
 
     pub(super) fn execute_block(
@@ -70,11 +70,27 @@ impl<H: Host> Runtime<'_, '_, H> {
                 Stmt::Located(line, stmt) => (stmt.as_ref(), Some(*line)),
                 stmt => (stmt, None),
             };
-            if let Some(line) = line {
-                let column = self.program.line_columns.get(&line).copied().unwrap_or(1);
-                self.host
-                    .on_line(line, column, vars)
-                    .map_err(runtime_error)?;
+            if let Some(Span { line, column }) = line {
+                if let Some(bindings) = self.bindings.last().cloned() {
+                    let mut visible: HashMap<_, _> = self
+                        .program
+                        .variables
+                        .keys()
+                        .filter_map(|name| {
+                            vars.get(name).map(|value| (name.clone(), value.clone()))
+                        })
+                        .collect();
+                    for (name, binding) in bindings {
+                        visible.insert(name, self.read_target(vars, &binding.target)?);
+                    }
+                    self.host
+                        .on_line(line, column, &visible)
+                        .map_err(runtime_error)?;
+                } else {
+                    self.host
+                        .on_line(line, column, vars)
+                        .map_err(runtime_error)?;
+                }
             }
             match stmt {
                 Stmt::Located(_, _) => {
@@ -85,24 +101,56 @@ impl<H: Host> Runtime<'_, '_, H> {
                     self.assign(vars, target, value)?;
                 }
                 Stmt::Read(targets) => {
-                    let raw = self.host.input().map_err(runtime_error)?;
-                    let fields = split_input_fields(
-                        raw.trim_end_matches(['\r', '\n']),
-                        &self.input_separator,
-                    );
-                    let mut field_at = 0;
-                    let mut assignments = Vec::with_capacity(targets.len());
+                    fn fields_needed(value: &Value) -> usize {
+                        match value {
+                            Value::Array(values) | Value::ArrayLiteral { values, .. } => {
+                                values.iter().map(fields_needed).sum()
+                            }
+                            Value::Record(fields) => {
+                                fields.iter().map(|(_, value)| fields_needed(value)).sum()
+                            }
+                            _ => 1,
+                        }
+                    }
+                    let mut resolved = Vec::with_capacity(targets.len());
+                    let mut expected = Vec::with_capacity(targets.len());
                     for target in targets {
-                        let expected = self.target_value(vars, target)?;
-                        let value = parse_input_value(&expected, &fields, &mut field_at)?;
-                        assignments.push((target, value));
+                        self.reject_constant_write(target)?;
+                        let target = self.resolve_target(vars, target)?;
+                        expected.push(self.read_target(vars, &target)?);
+                        resolved.push(target);
                     }
-                    if field_at != fields.len() {
-                        return Err(runtime_error("too many input fields for `leer`"));
+                    let needed: usize = expected.iter().map(fields_needed).sum();
+                    while self.input_fields.len() < needed && !self.input_eof {
+                        let raw = self.host.input().map_err(runtime_error)?;
+                        if raw.len() > MAX_STRING_BYTES {
+                            return Err(runtime_error("input line exceeds the 16 MiB limit"));
+                        }
+                        if raw.is_empty() {
+                            self.input_eof = true;
+                            break;
+                        }
+                        let source = if self.input_separator.is_empty() {
+                            raw.as_str()
+                        } else {
+                            raw.trim_end_matches(['\r', '\n'])
+                        };
+                        self.input_fields
+                            .extend(split_input_fields(source, &self.input_separator));
                     }
-                    for (target, value) in assignments {
-                        self.assign(vars, target, value)?;
+                    if self.input_fields.len() < needed {
+                        continue;
                     }
+                    let fields: Vec<_> = self.input_fields.iter().take(needed).cloned().collect();
+                    let mut at = 0;
+                    let values = expected
+                        .iter()
+                        .map(|value| parse_input_value(value, &fields, &mut at))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for (target, value) in resolved.iter().zip(values) {
+                        self.write_resolved(vars, target, value)?;
+                    }
+                    self.input_fields.drain(..at);
                 }
                 Stmt::Print(expressions) => {
                     for expression in expressions {
@@ -124,7 +172,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     };
                     match self.execute_block(vars, branch)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        flow => return Ok(flow),
                     }
                 }
                 Stmt::Eval(cases, otherwise) => {
@@ -137,7 +185,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     }
                     match self.execute_block(vars, branch)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        flow => return Ok(flow),
                     }
                 }
                 Stmt::While(condition, body) => {
@@ -145,7 +193,8 @@ impl<H: Host> Runtime<'_, '_, H> {
                         self.tick()?;
                         match self.execute_block(vars, body)? {
                             Flow::Next => {}
-                            flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                            Flow::Break => break,
+                            flow => return Ok(flow),
                         }
                     }
                 }
@@ -153,36 +202,42 @@ impl<H: Host> Runtime<'_, '_, H> {
                     self.tick()?;
                     match self.execute_block(vars, body)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        Flow::Break => break,
+                        flow => return Ok(flow),
                     }
                     if boolean(self.evaluate(vars, condition)?)? {
                         break;
                     }
                 },
-                Stmt::For(name, start, end, step, body) => {
+                Stmt::For(target, start, end, step, body) => {
                     let start = number(self.evaluate(vars, start)?)?.trunc();
-                    let end = number(self.evaluate(vars, end)?)?.trunc();
+                    let end = number(self.evaluate(vars, end)?)?;
                     let increment = number(self.evaluate(vars, step)?)?.trunc();
                     if increment == 0.0 {
                         return Err(runtime_error("`desde` step cannot be zero"));
                     }
-                    let mut current = start;
-                    while if increment > 0.0 {
-                        current <= end
-                    } else {
-                        current >= end
-                    } {
+                    let target = self.resolve_target(vars, target)?;
+                    self.write_resolved(vars, &target, Value::Number(start))?;
+                    loop {
+                        let current = number(self.read_target(vars, &target)?)?;
+                        if if increment > 0.0 {
+                            current > end
+                        } else {
+                            current < end
+                        } {
+                            break;
+                        }
                         self.tick()?;
-                        self.assign(
-                            vars,
-                            &Target::Variable(name.clone()),
-                            Value::Number(current),
-                        )?;
                         match self.execute_block(vars, body)? {
                             Flow::Next => {}
-                            flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                            Flow::Break => break,
+                            flow => return Ok(flow),
                         }
-                        current += increment;
+                        let current = number(self.read_target(vars, &target)?)? + increment;
+                        if !current.is_finite() {
+                            return Err(runtime_error("numeric result is not finite"));
+                        }
+                        self.write_resolved(vars, &target, Value::Number(current))?;
                     }
                 }
                 Stmt::Dim(target, default, declared_shape, dimensions) => {
@@ -208,7 +263,33 @@ impl<H: Host> Runtime<'_, '_, H> {
                             "array dimensions must be between 1 and 1000000",
                         ));
                     }
-                    self.assign_dimensioned(vars, target, make_array(&shape, default))?;
+                    self.reject_constant_write(target)?;
+                    let target = self.resolve_target(vars, target)?;
+                    let bytes = array_bytes(&shape, default).map_err(runtime_error)?;
+                    let mut occupied = vars
+                        .values()
+                        .try_fold(0usize, |total, value| {
+                            total
+                                .checked_add(value_bytes(value)?)
+                                .ok_or_else(|| "memory accounting overflow".to_owned())
+                        })
+                        .map_err(runtime_error)?;
+                    if let Target::Variable(name) = &target
+                        && let Some(previous) = vars.get(name)
+                    {
+                        occupied =
+                            occupied.saturating_sub(value_bytes(previous).map_err(runtime_error)?);
+                    }
+                    if occupied
+                        .checked_add(bytes)
+                        .is_none_or(|total| total > crate::implementation::memory::MAX_VALUE_BYTES)
+                    {
+                        return Err(runtime_error(
+                            "program values exceed the 32 MiB allocation limit",
+                        ));
+                    }
+                    let value = make_array(&shape, default).map_err(runtime_error)?;
+                    self.write_dimensioned(vars, &target, value)?;
                 }
                 Stmt::Call(name, args, _) => match self.call_builtin(vars, name, args)? {
                     BuiltinCall::NotBuiltin => {
@@ -216,6 +297,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     }
                     BuiltinCall::Function(_) | BuiltinCall::Procedure => {}
                 },
+                Stmt::ExitLoop => return Ok(Flow::Break),
                 Stmt::Return(expression) => {
                     return Ok(Flow::Return(
                         expression
@@ -233,6 +315,7 @@ impl<H: Host> Runtime<'_, '_, H> {
     }
 
     pub(super) fn tick(&mut self) -> Result<(), RuntimeError> {
+        self.host.check_stop().map_err(runtime_error)?;
         self.steps += 1;
         if self.steps > self.step_limit {
             Err(runtime_error("execution step limit exceeded"))

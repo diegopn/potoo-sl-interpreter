@@ -12,24 +12,82 @@ pub(super) fn trim_source_line(source: &str) -> &str {
     }
 }
 
-pub(super) fn leading_whitespace_count(source: &str) -> usize {
-    let ascii_prefix = source
-        .as_bytes()
-        .iter()
-        .take_while(|byte| byte.is_ascii_whitespace())
-        .count();
-    ascii_prefix
-        + source[ascii_prefix..]
-            .chars()
-            .take_while(|character| character.is_whitespace())
-            .count()
+pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
+    tokenize(source, line, None)
 }
 
-pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>, Diagnostic> {
+pub(super) fn tokens_for_highlight(
+    source: &str,
+    line: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Vec<Token>> {
+    tokenize(source, line, Some(cancelled))
+        .ok()
+        .filter(|_| !cancelled())
+}
+
+fn numeric_digits(
+    source: &str,
+    at: &mut usize,
+    column: &mut usize,
+    line: usize,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<(), Diagnostic> {
+    let bytes = source.as_bytes();
+    let start = *at;
+    while let Some(&byte) = bytes.get(*at) {
+        if byte == b'_' {
+            let between_digits = *at > start
+                && bytes[*at - 1].is_ascii_digit()
+                && bytes.get(*at + 1).is_some_and(u8::is_ascii_digit);
+            if !between_digits {
+                // Keep an unfinished separator visible while the editor is typing.
+                if cancelled.is_some() && *at > start && bytes[*at - 1].is_ascii_digit() {
+                    *at += 1;
+                    *column += 1;
+                    break;
+                }
+                return Err(Diagnostic {
+                    span: Span {
+                        line,
+                        column: *column,
+                    },
+                    message: "numeric separator `_` must be between digits".into(),
+                });
+            }
+        } else if !byte.is_ascii_digit() {
+            break;
+        }
+        if *column % 4096 == 0 && cancelled.is_some_and(|check| check()) {
+            return Err(Diagnostic {
+                span: Span {
+                    line,
+                    column: *column,
+                },
+                message: "lexing cancelled".into(),
+            });
+        }
+        *at += 1;
+        *column += 1;
+    }
+    Ok(())
+}
+
+fn tokenize(
+    source: &str,
+    line: usize,
+    cancelled: Option<&dyn Fn() -> bool>,
+) -> Result<Vec<Token>, Diagnostic> {
     let mut at = 0;
     let mut column = 1;
     let mut tokens = Vec::new();
     while at < source.len() {
+        if cancelled.is_some_and(|check| check()) {
+            return Err(Diagnostic {
+                span: Span { line, column },
+                message: "lexing cancelled".into(),
+            });
+        }
         let c = source[at..]
             .chars()
             .next()
@@ -49,6 +107,12 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             let mut value: Option<String> = None;
             let mut closed = false;
             while at < source.len() {
+                if column % 4096 == 0 && cancelled.is_some_and(|check| check()) {
+                    return Err(Diagnostic {
+                        span: Span { line, column },
+                        message: "lexing cancelled".into(),
+                    });
+                }
                 let current = source[at..]
                     .chars()
                     .next()
@@ -104,6 +168,7 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             tokens.push(Token {
                 kind: TokenKind::String(value),
                 column: token_column,
+                end_column: column,
             });
             continue;
         }
@@ -115,17 +180,11 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
                     .is_some_and(u8::is_ascii_digit)
         {
             let start = at;
-            while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
-                at += 1;
-                column += 1;
-            }
+            numeric_digits(source, &mut at, &mut column, line, cancelled)?;
             if source.as_bytes().get(at) == Some(&b'.') {
                 at += 1;
                 column += 1;
-                while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
-                    at += 1;
-                    column += 1;
-                }
+                numeric_digits(source, &mut at, &mut column, line, cancelled)?;
             }
             if matches!(source.as_bytes().get(at), Some(b'e' | b'E')) {
                 at += 1;
@@ -135,9 +194,9 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
                     column += 1;
                 }
                 let exponent_start = at;
-                while at < source.len() && source.as_bytes()[at].is_ascii_digit() {
-                    at += 1;
-                    column += 1;
+                numeric_digits(source, &mut at, &mut column, line, cancelled)?;
+                if exponent_start == at && cancelled.is_some() {
+                    continue;
                 }
                 if exponent_start == at {
                     return Err(Diagnostic {
@@ -150,13 +209,21 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
                 }
             }
             let text = &source[start..at];
-            let number: f64 = text.parse().map_err(|_| Diagnostic {
+            let normalized = if text.contains('_') {
+                std::borrow::Cow::Owned(text.replace('_', ""))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            };
+            let number: f64 = normalized.parse().map_err(|_| Diagnostic {
                 span: Span {
                     line,
                     column: token_column,
                 },
                 message: format!("invalid number `{text}`"),
             })?;
+            if !number.is_finite() && cancelled.is_some() {
+                continue;
+            }
             if !number.is_finite() {
                 return Err(Diagnostic {
                     span: Span {
@@ -169,6 +236,7 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             tokens.push(Token {
                 kind: TokenKind::Number(number),
                 column: token_column,
+                end_column: column,
             });
             continue;
         }
@@ -179,6 +247,12 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
                     .chars()
                     .next()
                     .expect("byte offset must point to a character boundary");
+                if column % 4096 == 0 && cancelled.is_some_and(|check| check()) {
+                    return Err(Diagnostic {
+                        span: Span { line, column },
+                        message: "lexing cancelled".into(),
+                    });
+                }
                 if !is_identifier_continue(current) {
                     break;
                 }
@@ -188,6 +262,7 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             tokens.push(Token {
                 kind: TokenKind::Name(source[start..at].to_owned()),
                 column: token_column,
+                end_column: column,
             });
             continue;
         }
@@ -195,10 +270,51 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             tokens.push(Token {
                 kind: TokenKind::Ellipsis,
                 column: token_column,
+                end_column: token_column + 3,
             });
             at += 3;
             column += 3;
             continue;
+        }
+        let short_operator = if source[at..].starts_with("&&") {
+            Some(TokenKind::ShortAnd)
+        } else if source[at..].starts_with("||") {
+            Some(TokenKind::ShortOr)
+        } else {
+            None
+        };
+        if let Some(kind) = short_operator {
+            at += 2;
+            column += 2;
+            tokens.push(Token {
+                kind,
+                column: token_column,
+                end_column: column,
+            });
+            continue;
+        }
+        if cancelled.is_some() && matches!(c, '!' | '&' | '|') {
+            at += c.len_utf8();
+            column += 1;
+            continue;
+        }
+        if source[at..].starts_with("!=") {
+            return Err(Diagnostic {
+                span: Span {
+                    line,
+                    column: token_column,
+                },
+                message: "use `<>` for inequality in SL instead of `!=`".into(),
+            });
+        }
+        if c == '!' {
+            return Err(Diagnostic {
+                span: Span {
+                    line,
+                    column: token_column,
+                },
+                message: "use `not` for logical negation in SL instead of `!`".into(),
+            });
         }
         let mut kind = match c {
             '(' => Some(TokenKind::LParen),
@@ -215,7 +331,7 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
             '/' => Some(TokenKind::Slash),
             '%' => Some(TokenKind::Percent),
             '^' => Some(TokenKind::Caret),
-            '=' => Some(TokenKind::Eq),
+            '=' => Some(TokenKind::Assign),
             '<' => Some(TokenKind::Lt),
             '>' => Some(TokenKind::Gt),
             _ => None,
@@ -229,37 +345,25 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
                 ('<', Some('=')) => Some(TokenKind::Le),
                 ('>', Some('=')) => Some(TokenKind::Ge),
                 ('<', Some('>')) => Some(TokenKind::Ne),
-                ('!', Some('=')) => Some(TokenKind::Ne),
                 _ => None,
             };
             let kind = if let Some(pair) = paired {
                 at += 1;
                 column += 1;
                 pair
-            } else if c == '!' {
-                return Err(Diagnostic {
-                    span: Span {
-                        line,
-                        column: token_column,
-                    },
-                    message: "expected `!=`".into(),
-                });
             } else {
                 current
             };
             tokens.push(Token {
                 kind,
                 column: token_column,
+                end_column: column,
             });
             continue;
         }
-        if c == '!' && source.as_bytes().get(at + 1) == Some(&b'=') {
-            tokens.push(Token {
-                kind: TokenKind::Ne,
-                column: token_column,
-            });
-            at += 2;
-            column += 2;
+        if cancelled.is_some() {
+            at += c.len_utf8();
+            column += 1;
             continue;
         }
         return Err(Diagnostic {
@@ -273,6 +377,7 @@ pub(super) fn expression_tokens(source: &str, line: usize) -> Result<Vec<Token>,
     tokens.push(Token {
         kind: TokenKind::Eof,
         column,
+        end_column: column,
     });
     Ok(tokens)
 }

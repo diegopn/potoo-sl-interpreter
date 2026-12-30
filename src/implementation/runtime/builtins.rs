@@ -9,57 +9,7 @@ impl<H: Host> Runtime<'_, '_, H> {
         args: &[Expr],
     ) -> Result<BuiltinCall, RuntimeError> {
         let key = name.to_owned();
-        if !matches!(
-            key.as_str(),
-            "abs"
-                | "sqrt"
-                | "sin"
-                | "cos"
-                | "tan"
-                | "arctan"
-                | "exp"
-                | "log"
-                | "int"
-                | "strlen"
-                | "alen"
-                | "str"
-                | "val"
-                | "ascii"
-                | "ord"
-                | "lower"
-                | "upper"
-                | "pos"
-                | "strdup"
-                | "substr"
-                | "max"
-                | "min"
-                | "random"
-                | "pcount"
-                | "paramval"
-                | "sec"
-                | "inc"
-                | "dec"
-                | "swap"
-                | "intercambiar"
-                | "ifval"
-                | "get_ifs"
-                | "set_ifs"
-                | "get_ofs"
-                | "set_ofs"
-                | "beep"
-                | "cls"
-                | "eof"
-                | "get_color"
-                | "get_curpos"
-                | "get_scrsize"
-                | "readkey"
-                | "set_color"
-                | "set_curpos"
-                | "set_stdin"
-                | "set_stdout"
-                | "runcmd"
-                | "terminar"
-        ) {
+        if !BUILTIN_FUNCTIONS.contains(&key.as_str()) {
             return Ok(BuiltinCall::NotBuiltin);
         }
 
@@ -94,8 +44,8 @@ impl<H: Host> Runtime<'_, '_, H> {
             "abs" if values.len() == 1 => Value::Number(number(values[0].clone())?.abs()),
             "sqrt" if values.len() == 1 => {
                 let n = number(values[0].clone())?;
-                if n < 0.0 {
-                    return Err(runtime_error("`sqrt` expects a nonnegative number"));
+                if n <= 0.0 {
+                    return Err(runtime_error("`sqrt` expects a positive number"));
                 }
                 Value::Number(n.sqrt())
             }
@@ -124,7 +74,13 @@ impl<H: Host> Runtime<'_, '_, H> {
             },
             "str" if (1..=4).contains(&values.len()) => Value::String(format_number(&values)?),
             "val" if values.len() == 1 => match &values[0] {
-                Value::String(text) => Value::Number(text.trim().parse().unwrap_or(0.0)),
+                Value::String(text) => Value::Number(
+                    text.trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .unwrap_or(0.0),
+                ),
                 _ => return Err(runtime_error("val expects a string")),
             },
             "ascii" if values.len() == 1 => {
@@ -175,7 +131,19 @@ impl<H: Host> Runtime<'_, '_, H> {
                     .ok()
                     .filter(|count| *count <= 1_000_000)
                     .ok_or_else(|| runtime_error("`strdup` count must be between 0 and 1000000"))?;
-                Value::String(text.repeat(count))
+                let size = text
+                    .len()
+                    .checked_mul(count)
+                    .filter(|size| *size <= MAX_STRING_BYTES)
+                    .ok_or_else(|| runtime_error("`strdup` result exceeds the 16 MiB limit"))?;
+                let mut result = String::new();
+                result
+                    .try_reserve_exact(size)
+                    .map_err(|_| runtime_error("cannot allocate string"))?;
+                for _ in 0..count {
+                    result.push_str(text);
+                }
+                Value::String(result)
             }
             "substr" if (2..=3).contains(&values.len()) => {
                 let text = string_value(&values[0], "`substr` first argument")?;
@@ -211,10 +179,11 @@ impl<H: Host> Runtime<'_, '_, H> {
                 }
             }
             "random" if (1..=2).contains(&values.len()) => {
-                let upper = checked_integer(number(values[0].clone())?, "random upper bound")?;
-                if upper <= 0 {
+                let upper = number(values[0].clone())?;
+                if upper <= 0.0 {
                     return Err(runtime_error("`random` upper bound must be positive"));
                 }
+                let upper = checked_integer(upper.ceil(), "random upper bound")?;
                 if values.len() == 2 {
                     self.random_state =
                         checked_integer(number(values[1].clone())?, "random seed")? as u64;
@@ -238,6 +207,9 @@ impl<H: Host> Runtime<'_, '_, H> {
                 )));
             }
         };
+        if matches!(&value, Value::Number(number) if !number.is_finite()) {
+            return Err(runtime_error("numeric result is not finite"));
+        }
         Ok(BuiltinCall::Function(value))
     }
 
@@ -259,17 +231,21 @@ impl<H: Host> Runtime<'_, '_, H> {
             )));
         }
         let first_target = expression_target(&args[0])?;
-        let first = self.target_value(vars, &first_target)?;
+        self.reject_constant_write(&first_target)?;
+        let first_target = self.resolve_target(vars, &first_target)?;
+        let first = self.read_target(vars, &first_target)?;
         if is_swap {
             let second_target = expression_target(&args[1])?;
-            let second = self.target_value(vars, &second_target)?;
+            self.reject_constant_write(&second_target)?;
+            let second_target = self.resolve_target(vars, &second_target)?;
+            let second = self.read_target(vars, &second_target)?;
             if !same_kind(&first, &second) {
                 return Err(runtime_error(
                     "`swap` arguments must have the same type and shape",
                 ));
             }
-            self.assign(vars, &first_target, second)?;
-            self.assign(vars, &second_target, first)?;
+            self.write_resolved(vars, &first_target, second)?;
+            self.write_resolved(vars, &second_target, first)?;
             return Ok(BuiltinCall::Procedure);
         }
         let amount = if args.len() == 2 {
@@ -283,7 +259,10 @@ impl<H: Host> Runtime<'_, '_, H> {
         } else {
             current - amount
         };
-        self.assign(vars, &first_target, Value::Number(updated))?;
+        if !updated.is_finite() {
+            return Err(runtime_error("numeric result is not finite"));
+        }
+        self.write_resolved(vars, &first_target, Value::Number(updated))?;
         Ok(BuiltinCall::Function(Value::Number(updated)))
     }
 }
