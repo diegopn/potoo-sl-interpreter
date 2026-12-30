@@ -121,6 +121,9 @@ impl<H: Host> Runtime<'_, '_, H> {
         }
 
         let outcome = outcome?;
+        if matches!(outcome, Flow::Break) {
+            return Err(runtime_error("`salir` used outside a loop"));
+        }
         if matches!(outcome, Flow::Terminate) {
             return Ok(None);
         }

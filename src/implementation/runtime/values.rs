@@ -252,10 +252,17 @@ pub(super) fn indexed_value(value: Value, index: usize) -> Result<Value, Runtime
 
 pub(super) fn split_input_fields(source: &str, separator: &str) -> Vec<String> {
     if separator.is_empty() {
-        return source
-            .chars()
-            .map(|character| character.to_string())
-            .collect();
+        let mut fields = Vec::new();
+        let mut characters = source.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '\r' && characters.peek() == Some(&'\n') {
+                characters.next();
+                fields.push("\n".to_owned());
+            } else {
+                fields.push(character.to_string());
+            }
+        }
+        return fields;
     }
     let separator = separator.chars().next().unwrap_or(',');
     let mut fields = Vec::new();
@@ -331,11 +338,19 @@ pub(super) fn parse_input_value(
                         .unwrap_or(field);
                     Ok(Value::String(text.to_owned()))
                 }
-                Value::Boolean(_) => match field.as_str() {
-                    "true" | "verdadero" => Ok(Value::Boolean(true)),
-                    "false" | "falso" => Ok(Value::Boolean(false)),
-                    _ => Err(runtime_error("boolean input expected")),
-                },
+                Value::Boolean(_) => {
+                    if field.eq_ignore_ascii_case("TRUE") || field.eq_ignore_ascii_case("SI") {
+                        Ok(Value::Boolean(true))
+                    } else if field.eq_ignore_ascii_case("FALSE")
+                        || field.eq_ignore_ascii_case("NO")
+                    {
+                        Ok(Value::Boolean(false))
+                    } else {
+                        Err(runtime_error(
+                            "boolean input expected (TRUE, SI, FALSE, or NO)",
+                        ))
+                    }
+                }
                 Value::Array(_) | Value::Record(_) | Value::ArrayLiteral { .. } => unreachable!(),
             }
         }

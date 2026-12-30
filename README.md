@@ -30,7 +30,7 @@ Run Spanish SL/SLE programs against the documented core in a CLI or Rust host.
 - Connect keyboard, file, and environment-specific commands through host services.
 
 
-This Rust package is part of the Potoo IDE ecosystem and is distributed independently from the desktop interface. Integration with the IDE has not been implemented or verified.
+[Potoo IDE v0.4.0](https://github.com/diegopn/potoo-ide/releases/tag/v0.4.0) includes this interpreter for `.sl` files. The desktop IDE and this repository’s standalone command-line runner are distributed separately. The commands below are for the standalone runner.
 
 ## Original language references
 
@@ -46,21 +46,38 @@ This Rust package is part of the Potoo IDE ecosystem and is distributed independ
 - Case-sensitive identifiers of up to 32 characters. They start with an unaccented ASCII letter or `_`, may contain ASCII letters, digits, `_`, `ñ`, or `Ñ`, and cannot be reserved words. Language keywords must be lowercase.
 - Numeric, string, and Boolean scalar values; fixed and open vectors and nested arrays with one-based indexing.
 - Inline and aliased record types, including nested records and arrays of records; dot-field access, structural assignment, structured record literals, the array-literal fill marker, record input/output, and dynamic sizing of open arrays in variables and record fields.
+- `salir` exits the innermost `mientras`, `repetir...hasta`, or `desde` loop. Using it outside a loop is a compile error.
 - Arithmetic, comparison, and Boolean expressions, plus string concatenation with `+`.
 - `leer`, `imprimir`, `si` / `sino`, `eval` / `caso`, `mientras`, `repetir` / `hasta`, `desde` / `hasta` / `paso`, and `dim`.
-- Procedures and functions with local declarations, recursion, scalar and aggregate return values, and live `ref` parameters that alias variables, fields, and indexed elements during the call.
+- Procedures and functions declared with `sub` or `subrutina`, with local declarations, recursion, scalar and aggregate return values, and live `ref` parameters that alias variables, fields, and indexed elements during the call.
 - Functions may return scalar values, arrays, or records.
 - Mathematical functions `abs`, `arctan`, `cos`, `exp`, `int`, `log`, `sin`, `sqrt`, and `tan`.
 - String functions `ascii`, `lower`, `ord`, `pos`, `strdup`, `strlen`, `substr`, and `upper`, plus numeric conversion/formatting with `str` and `val`.
 - `alen`, `ifval`, `inc`, `dec`, `intercambiar`/`swap`, `max`, `min`, `random`, `pcount`, `paramval`, and `sec`.
 
-The parser checks names, types, and routine signatures in every branch before execution. Array bounds, division by zero, and execution-limit failures return runtime errors. Input and output are provided by the embedding host. The CLI uses standard streams and supports switching to files with `set_stdin` and `set_stdout`. The `Host::environment` hook covers release-dependent terminal and file services, key input, `runcmd`, and reference outputs from screen queries. `set_ifs` and `set_ofs` are interpreted directly, including array input and display formatting. `ord` uses the reference's byte-table range and rejects characters outside it; `set_stdout` accepts only the documented `wt` and `at` modes.
+With `set_ifs("")`, `leer` reads one character per field, including line breaks. CRLF is read as one LF character. An unterminated final line receives no extra character.
 
-The profile also accepts `numeric`, `string`, and `boolean` as type aliases and `!=` as an inequality operator. The logical operators also accept `&&`, `||`, and `!`. Strings use Unicode characters, while `ord` and `ascii` are limited to the range 0–255. `sec()` uses Unix epoch seconds, following the 2004 reference.
+The parser checks names, types, and routine signatures in every branch before execution. Array bounds, division by zero, and execution-limit failures return runtime errors. Input and output are provided by the embedding host. The CLI uses standard streams and supports switching to files with `set_stdin` and `set_stdout`. The `Host::environment` hook covers release-dependent terminal and file services, key input, `runcmd`, and reference outputs from screen queries. `set_ifs` and `set_ofs` are interpreted directly, including array input and display formatting. `ord` uses the first character and rejects empty strings and characters outside the reference's byte-table range; `set_stdout` accepts only the documented `wt` and `at` modes.
+
+Numeric source literals may use `_` between digits, including in the fractional part and exponent, as in `1_000.25_0e+1_2`. Separators must occur between digits. This syntax applies to source literals.
+
+In source code, the predefined logical constants are `TRUE`, `FALSE`, `SI`, and `NO`. Lowercase `true`, `false`, `verdadero`, and `falso` are identifiers. For `leer` input, `TRUE`, `SI`, `FALSE`, and `NO` are accepted in any letter case.
+
+The built-in type names are `numerico`, `cadena`, and `logico`. The parser rejects `numeric`, `string`, `boolean`, and `booleano` as built-in type names and suggests the corresponding SL name. Types declared under `tipos` remain supported. Use `==` for equality in expressions and `=` for assignment. The parser rejects `=` in comparisons and suggests `==`. Use `<>` for inequality. The parser rejects `!=` and suggests `<>`. Use `and` and `or` to evaluate both operands. Use `&&` and `||` for short-circuit evaluation. Negate with `not`; the parser rejects `!`. The lowercase names `y`, `o`, and `no` are identifiers, not logical operators. Uppercase `NO` remains a predefined constant equivalent to `FALSE`. Strings use Unicode characters, while `ord` and `ascii` are limited to the range 0–255. `sec()` uses Unix epoch seconds, following the 2004 reference.
 
 ## Current limits
 
-Interactive key input, screen queries and adjustments, and `runcmd` require a host that provides those services. The CLI supports file switching, `terminar`, and clearing an interactive terminal. Passing an empty path to `set_stdin` or `set_stdout` restores the corresponding standard stream. Failed opens leave the current stream in place. Redirected input makes `readkey` return zero. Screen changes have no effect on redirected output, and `get_curpos` returns zero coordinates. The CLI supports `beep` as a pause with an optional terminal bell, whose frequency depends on the terminal. End of input is reported by `eof()` without changing targets on an incomplete read. Inferred declarations are limited to primitive values, as specified by the official SL portal. Values have a 32 MiB logical allocation budget and strings are limited to 16 MiB. These limits exclude allocator overhead and temporary interpreter copies. Type nesting and routine recursion are bounded to protect the host. The official site distinguishes historical language details from behavior supported by individual SLE releases, so exact compatibility for those runtime-specific areas remains edition-dependent.
+`random` accepts a positive numeric upper bound, including decimals. It returns an integer from zero up to, but excluding, the bound. For example, `random(2.5)` can return `0`, `1`, or `2`.
+
+`sqrt` requires a positive argument. Zero and negative arguments produce a runtime error, as specified by the official function reference.
+
+`int` discards the fractional part toward zero. For example, `int(-3.7)` returns `-3`.
+
+`pos` returns the one-based position of the first match, or `0` if none is found. The optional third argument sets the starting position. An empty search string matches at the starting position when it is within the string or immediately after its last character. The reference does not specify this empty-search case.
+
+`val()` converts a numeric string and returns `0` when it cannot be converted. The entire trimmed string must be numeric. Non-finite values also return `0`. The reference does not specify partial numeric strings, so `val("123abc")` returns `0` in this implementation.
+
+Interactive key input, screen queries and adjustments, and `runcmd` require a host that provides those services. A failed `set_stdin` preserves the active input, separator, and pending fields. A successful switch resets the separator to a comma and discards pending fields. The CLI supports file switching, `terminar`, and clearing an interactive terminal. Passing an empty path to `set_stdin` or `set_stdout` restores the corresponding standard stream. Failed opens leave the current stream in place. Redirected input makes `readkey` return zero. Screen changes have no effect on redirected output, and `get_curpos` returns zero coordinates. The CLI supports `beep` as a pause with an optional terminal bell, whose frequency depends on the terminal. End of input is reported by `eof()` without changing targets on an incomplete read. Inferred declarations are limited to primitive values, as specified by the official SL portal. Values have a 32 MiB logical allocation budget and strings are limited to 16 MiB. These limits exclude allocator overhead and temporary interpreter copies. Type nesting and routine recursion are bounded to protect the host. The official site distinguishes historical language details from behavior supported by individual SLE releases, so exact compatibility for those runtime-specific areas remains edition-dependent.
 
 See [reference coverage](REFERENCE-COVERAGE.md) for the source-by-source feature matrix.
 
@@ -160,6 +177,8 @@ Cargo installs the command in its configured binary directory, usually `~/.cargo
 ## Use as a Rust library
 
 Call `parse(source)` and then `Interpreter::new(host).run(&program)`. Implement `Host` to provide input, output, positional parameters, and the `environment` operations needed by a program. `HostResponse` can return a value and values written through output parameters. The returned `Execution` contains the final variables and the number of executed statements.
+
+If the host cannot execute `runcmd`, the function returns `127` and execution continues. The interpreter calls `Host::on_warning` with an explanatory message and the host's failure reason. The default callback does nothing. An embedding host can display or record the warning without mixing it into program output. A command that executes and itself returns `127` does not produce this warning.
 
 `Host::on_line` reports each source statement before it executes. Hosts can implement `Host::check_stop` to interrupt execution at step boundaries, including empty loop iterations. Return `Err` with a cancellation message to stop. The default returns `Ok(())` and does not interrupt execution. These checks do not emit source events or request debugger pauses. Hosts remain responsible for interrupting their own blocking operations.
 

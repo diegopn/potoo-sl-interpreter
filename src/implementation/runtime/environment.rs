@@ -217,11 +217,17 @@ impl<H: Host> Runtime<'_, '_, H> {
             }
         }
         validate_environment_argument_types(name, &values)?;
-        let response = self
-            .host
-            .environment(name, &values)
-            .map_err(runtime_error)?;
-        if name == "set_stdin" {
+        let response = match self.host.environment(name, &values) {
+            Ok(response) => response,
+            Err(reason) if name == "runcmd" => {
+                self.host.on_warning(&format!(
+                    "runcmd could not execute the command; returning 127: {reason}"
+                ));
+                return Ok(BuiltinCall::Function(Value::Number(127.0)));
+            }
+            Err(reason) => return Err(runtime_error(reason)),
+        };
+        if name == "set_stdin" && matches!(&response.value, Some(Value::Boolean(true))) {
             self.input_separator = ",".to_owned();
             self.input_fields.clear();
             self.input_eof = false;

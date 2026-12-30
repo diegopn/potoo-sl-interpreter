@@ -13,7 +13,8 @@ impl Parser<'_> {
         line: usize,
         header: &str,
     ) -> Result<Routine, Diagnostic> {
-        let rest = header["subrutina ".len()..].trim();
+        let rest = routine_header(header)
+            .ok_or_else(|| diagnostic(line, 1, "expected sub or subrutina"))?;
         let open = rest
             .find('(')
             .ok_or_else(|| diagnostic(line, 1, "subroutine parameters must use parentheses"))?;
@@ -205,6 +206,7 @@ impl Parser<'_> {
                     ));
                 }
                 self.reserve_type(&type_spec, 1, decl_line)?;
+                self.record_symbol(decl_line, &declaration, &constant, &type_spec, true);
                 self.constant_values.insert(constant.clone(), value.clone());
                 locals.insert(constant.clone(), value);
                 self.scope_variables.insert(constant.clone());
@@ -239,6 +241,7 @@ impl Parser<'_> {
                     decl_line,
                 )?;
                 self.reserve_type(&TypeSpec::Number, 1, decl_line)?;
+                self.record_symbol(decl_line, &declaration, local, &TypeSpec::Number, false);
                 locals.insert(local.to_owned(), Value::Number(0.0));
                 self.scope_variables.insert(local.to_owned());
                 self.scope_constants.remove(local);
@@ -292,6 +295,7 @@ impl Parser<'_> {
                         format!("invalid or duplicate local `{local}`"),
                     ));
                 }
+                self.record_symbol(decl_line, &declaration, local, &type_spec, false);
                 locals.insert((*local).to_owned(), value.clone());
                 self.scope_variables.insert((*local).to_owned());
                 self.scope_constants.remove(*local);

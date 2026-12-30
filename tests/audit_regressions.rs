@@ -266,12 +266,12 @@ fin"#;
 }
 
 #[test]
-fn symbolic_logic_and_unicode_profile_are_supported() {
+fn word_logic_and_unicode_profile_are_supported() {
     let source = main_program(
-        "var\nx: numeric\ns: string",
-        r#"x=ifval(TRUE && !FALSE || FALSE, 2, 3)
+        "var\nx: numerico\ns: cadena",
+        r#"x=ifval(TRUE and not FALSE or FALSE, 2, 3)
 s="ñ🙂"
-imprimir(x,":",strlen(s),":",ord("ñ"),":",ascii(241),":",1 != 2)"#,
+imprimir(x,":",strlen(s),":",ord("ñ"),":",ascii(241),":",1 <> 2)"#,
         "",
     );
     assert_eq!(run(&source, &[]).unwrap().output, "2:2:241:ñ:TRUE");

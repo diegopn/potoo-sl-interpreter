@@ -9,57 +9,7 @@ impl<H: Host> Runtime<'_, '_, H> {
         args: &[Expr],
     ) -> Result<BuiltinCall, RuntimeError> {
         let key = name.to_owned();
-        if !matches!(
-            key.as_str(),
-            "abs"
-                | "sqrt"
-                | "sin"
-                | "cos"
-                | "tan"
-                | "arctan"
-                | "exp"
-                | "log"
-                | "int"
-                | "strlen"
-                | "alen"
-                | "str"
-                | "val"
-                | "ascii"
-                | "ord"
-                | "lower"
-                | "upper"
-                | "pos"
-                | "strdup"
-                | "substr"
-                | "max"
-                | "min"
-                | "random"
-                | "pcount"
-                | "paramval"
-                | "sec"
-                | "inc"
-                | "dec"
-                | "swap"
-                | "intercambiar"
-                | "ifval"
-                | "get_ifs"
-                | "set_ifs"
-                | "get_ofs"
-                | "set_ofs"
-                | "beep"
-                | "cls"
-                | "eof"
-                | "get_color"
-                | "get_curpos"
-                | "get_scrsize"
-                | "readkey"
-                | "set_color"
-                | "set_curpos"
-                | "set_stdin"
-                | "set_stdout"
-                | "runcmd"
-                | "terminar"
-        ) {
+        if !BUILTIN_FUNCTIONS.contains(&key.as_str()) {
             return Ok(BuiltinCall::NotBuiltin);
         }
 
@@ -94,8 +44,8 @@ impl<H: Host> Runtime<'_, '_, H> {
             "abs" if values.len() == 1 => Value::Number(number(values[0].clone())?.abs()),
             "sqrt" if values.len() == 1 => {
                 let n = number(values[0].clone())?;
-                if n < 0.0 {
-                    return Err(runtime_error("`sqrt` expects a nonnegative number"));
+                if n <= 0.0 {
+                    return Err(runtime_error("`sqrt` expects a positive number"));
                 }
                 Value::Number(n.sqrt())
             }
@@ -124,7 +74,13 @@ impl<H: Host> Runtime<'_, '_, H> {
             },
             "str" if (1..=4).contains(&values.len()) => Value::String(format_number(&values)?),
             "val" if values.len() == 1 => match &values[0] {
-                Value::String(text) => Value::Number(text.trim().parse().unwrap_or(0.0)),
+                Value::String(text) => Value::Number(
+                    text.trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .unwrap_or(0.0),
+                ),
                 _ => return Err(runtime_error("val expects a string")),
             },
             "ascii" if values.len() == 1 => {
@@ -223,10 +179,11 @@ impl<H: Host> Runtime<'_, '_, H> {
                 }
             }
             "random" if (1..=2).contains(&values.len()) => {
-                let upper = checked_integer(number(values[0].clone())?, "random upper bound")?;
-                if upper <= 0 {
+                let upper = number(values[0].clone())?;
+                if upper <= 0.0 {
                     return Err(runtime_error("`random` upper bound must be positive"));
                 }
+                let upper = checked_integer(upper.ceil(), "random upper bound")?;
                 if values.len() == 2 {
                     self.random_state =
                         checked_integer(number(values[1].clone())?, "random seed")? as u64;

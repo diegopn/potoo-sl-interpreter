@@ -32,13 +32,16 @@ pub(in crate::implementation::syntax) fn evaluate_constant(
         }
         Expr::Binary(left, operator, right) => {
             let left = evaluate_constant(left, values, constants)?;
-            if matches!(operator, Op::And)
-                && !boolean(left.clone()).map_err(|error| error.message)?
-            {
-                return Ok(Value::Boolean(false));
-            }
-            if matches!(operator, Op::Or) && boolean(left.clone()).map_err(|error| error.message)? {
-                return Ok(Value::Boolean(true));
+            if matches!(operator, Op::ShortAnd | Op::ShortOr) {
+                let left_value = boolean(left.clone()).map_err(|error| error.message)?;
+                if (matches!(operator, Op::ShortAnd) && !left_value)
+                    || (matches!(operator, Op::ShortOr) && left_value)
+                {
+                    if constant_type(right, values, constants)? != TypeSpec::Boolean {
+                        return Err("logical operands must be boolean".into());
+                    }
+                    return Ok(Value::Boolean(left_value));
+                }
             }
             let right = evaluate_constant(right, values, constants)?;
             binary(left, *operator, right).map_err(|error| error.message)
@@ -48,6 +51,62 @@ pub(in crate::implementation::syntax) fn evaluate_constant(
         | Expr::NestedIndex(..)
         | Expr::ArrayLiteral(..)
         | Expr::Call(..) => Err("constant expression must be a scalar constant expression".into()),
+    }
+}
+
+// Check skipped operands without evaluating them, including nested expressions.
+fn constant_type(
+    expression: &Expr,
+    values: &HashMap<String, Value>,
+    constants: &HashSet<String>,
+) -> Result<TypeSpec, String> {
+    use TypeSpec::{Boolean, Number, String as Text};
+    match expression {
+        Expr::Number(_) => Ok(Number),
+        Expr::String(_) => Ok(Text),
+        Expr::Boolean(_) => Ok(Boolean),
+        Expr::Variable(name) if constants.contains(name) => match values.get(name) {
+            Some(Value::Number(_)) => Ok(Number),
+            Some(Value::String(_)) => Ok(Text),
+            Some(Value::Boolean(_)) => Ok(Boolean),
+            _ => Err(format!("constant `{name}` has no scalar value")),
+        },
+        Expr::Variable(name) => Err(format!(
+            "constant expression cannot read non-constant `{name}`"
+        )),
+        Expr::Unary(operator, inner) => {
+            let actual = constant_type(inner, values, constants)?;
+            let expected = if matches!(operator, Unary::Not) {
+                Boolean
+            } else {
+                Number
+            };
+            if actual == expected {
+                Ok(expected)
+            } else {
+                Err("invalid unary operand type".into())
+            }
+        }
+        Expr::Binary(left, operator, right) => {
+            let left = constant_type(left, values, constants)?;
+            let right = constant_type(right, values, constants)?;
+            match operator {
+                Op::And | Op::Or | Op::ShortAnd | Op::ShortOr
+                    if left == Boolean && right == Boolean =>
+                {
+                    Ok(Boolean)
+                }
+                Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge if left == right => Ok(Boolean),
+                Op::Add if left == Text && right == Text => Ok(Text),
+                Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Pow
+                    if left == Number && right == Number =>
+                {
+                    Ok(Number)
+                }
+                _ => Err("invalid constant operand types".into()),
+            }
+        }
+        _ => Err("constant expression must be a scalar constant expression".into()),
     }
 }
 

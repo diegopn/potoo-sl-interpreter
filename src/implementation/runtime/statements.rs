@@ -130,10 +130,13 @@ impl<H: Host> Runtime<'_, '_, H> {
                             self.input_eof = true;
                             break;
                         }
-                        self.input_fields.extend(split_input_fields(
-                            raw.trim_end_matches(['\r', '\n']),
-                            &self.input_separator,
-                        ));
+                        let source = if self.input_separator.is_empty() {
+                            raw.as_str()
+                        } else {
+                            raw.trim_end_matches(['\r', '\n'])
+                        };
+                        self.input_fields
+                            .extend(split_input_fields(source, &self.input_separator));
                     }
                     if self.input_fields.len() < needed {
                         continue;
@@ -169,7 +172,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     };
                     match self.execute_block(vars, branch)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        flow => return Ok(flow),
                     }
                 }
                 Stmt::Eval(cases, otherwise) => {
@@ -182,7 +185,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     }
                     match self.execute_block(vars, branch)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        flow => return Ok(flow),
                     }
                 }
                 Stmt::While(condition, body) => {
@@ -190,7 +193,8 @@ impl<H: Host> Runtime<'_, '_, H> {
                         self.tick()?;
                         match self.execute_block(vars, body)? {
                             Flow::Next => {}
-                            flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                            Flow::Break => break,
+                            flow => return Ok(flow),
                         }
                     }
                 }
@@ -198,7 +202,8 @@ impl<H: Host> Runtime<'_, '_, H> {
                     self.tick()?;
                     match self.execute_block(vars, body)? {
                         Flow::Next => {}
-                        flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                        Flow::Break => break,
+                        flow => return Ok(flow),
                     }
                     if boolean(self.evaluate(vars, condition)?)? {
                         break;
@@ -225,7 +230,8 @@ impl<H: Host> Runtime<'_, '_, H> {
                         self.tick()?;
                         match self.execute_block(vars, body)? {
                             Flow::Next => {}
-                            flow @ (Flow::Return(_) | Flow::Terminate) => return Ok(flow),
+                            Flow::Break => break,
+                            flow => return Ok(flow),
                         }
                         let current = number(self.read_target(vars, &target)?)? + increment;
                         if !current.is_finite() {
@@ -291,6 +297,7 @@ impl<H: Host> Runtime<'_, '_, H> {
                     }
                     BuiltinCall::Function(_) | BuiltinCall::Procedure => {}
                 },
+                Stmt::ExitLoop => return Ok(Flow::Break),
                 Stmt::Return(expression) => {
                     return Ok(Flow::Return(
                         expression

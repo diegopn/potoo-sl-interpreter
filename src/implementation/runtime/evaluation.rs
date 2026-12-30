@@ -50,10 +50,10 @@ impl<H: Host> Runtime<'_, '_, H> {
             }
             Expr::Binary(left, op, right) => {
                 let left = self.evaluate(vars, left)?;
-                if matches!(op, Op::And) && !boolean(left.clone())? {
+                if matches!(op, Op::ShortAnd) && !boolean(left.clone())? {
                     return Ok(Value::Boolean(false));
                 }
-                if matches!(op, Op::Or) && boolean(left.clone())? {
+                if matches!(op, Op::ShortOr) && boolean(left.clone())? {
                     return Ok(Value::Boolean(true));
                 }
                 let right = self.evaluate(vars, right)?;

@@ -73,7 +73,7 @@ pub(super) fn check_block_constant_reference_arguments(
                     diagnostics,
                 );
             }
-            Stmt::Read(_) | Stmt::Return(None) => {}
+            Stmt::Read(_) | Stmt::Return(None) | Stmt::ExitLoop => {}
             Stmt::Print(expressions) => {
                 for expression in expressions {
                     check_expr_constant_reference_arguments(

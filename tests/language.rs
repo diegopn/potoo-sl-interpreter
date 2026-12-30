@@ -254,3 +254,70 @@ fn environment_builtins_preserve_host_order_and_output_references() {
     );
     assert_eq!(execution.variables.get("status"), Some(&Value::Number(0.0)));
 }
+
+struct CommandHost {
+    available: bool,
+    warnings: Vec<String>,
+    output: String,
+}
+
+impl Host for CommandHost {
+    fn input(&mut self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn output(&mut self, text: &str) -> Result<(), String> {
+        self.output.push_str(text);
+        Ok(())
+    }
+
+    fn on_warning(&mut self, message: &str) {
+        self.warnings.push(message.to_owned());
+    }
+
+    fn environment(
+        &mut self,
+        operation: &str,
+        _arguments: &[Value],
+    ) -> Result<HostResponse, String> {
+        assert_eq!(operation, "runcmd");
+        if self.available {
+            Ok(HostResponse {
+                value: Some(Value::Number(127.0)),
+                out_parameters: Vec::new(),
+            })
+        } else {
+            Err("command execution is unavailable".to_owned())
+        }
+    }
+}
+
+#[test]
+fn runcmd_reports_unavailable_commands_without_stopping_the_program() {
+    let program = parse("programa comando\nvar\nstatus: numerico\ninicio\nstatus = runcmd(\"missing\")\nimprimir(status)\nimprimir(\"continua\")\nfin")
+        .expect("command sample should parse");
+    for available in [false, true] {
+        let mut interpreter = Interpreter::new(CommandHost {
+            available,
+            warnings: Vec::new(),
+            output: String::new(),
+        });
+        let execution = interpreter
+            .run(&program)
+            .expect("execution should continue");
+        assert_eq!(
+            execution.variables.get("status"),
+            Some(&Value::Number(127.0))
+        );
+        assert_eq!(interpreter.host().output, "127continua");
+        if available {
+            assert!(interpreter.host().warnings.is_empty());
+        } else {
+            assert_eq!(interpreter.host().warnings.len(), 1);
+            let warning = &interpreter.host().warnings[0];
+            assert!(warning.contains("runcmd"));
+            assert!(warning.contains("127"));
+            assert!(warning.contains("command execution is unavailable"));
+        }
+    }
+}

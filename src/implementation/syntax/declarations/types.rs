@@ -16,48 +16,7 @@ pub(in crate::implementation::syntax) fn is_identifier_start(character: char) ->
 }
 
 pub(in crate::implementation::syntax) fn is_reserved_word(name: &str) -> bool {
-    matches!(
-        name,
-        "and"
-            | "archivo"
-            | "caso"
-            | "const"
-            | "constantes"
-            | "desde"
-            | "eval"
-            | "falso"
-            | "false"
-            | "fin"
-            | "hasta"
-            | "inicio"
-            | "lib"
-            | "libext"
-            | "matriz"
-            | "mientras"
-            | "not"
-            | "no"
-            | "or"
-            | "o"
-            | "paso"
-            | "subrutina"
-            | "programa"
-            | "ref"
-            | "registro"
-            | "repetir"
-            | "retorna"
-            | "si"
-            | "sino"
-            | "TRUE"
-            | "FALSE"
-            | "SI"
-            | "NO"
-            | "tipos"
-            | "true"
-            | "var"
-            | "variables"
-            | "verdadero"
-            | "vector"
-    )
+    RESERVED_WORDS.contains(&name)
 }
 
 fn parse_shape(
@@ -156,13 +115,13 @@ fn parse_type_spec_inner(
         ));
     }
     let text = source.trim();
-    if text == "numerico" || text == "numeric" {
+    if text == "numerico" {
         return Ok(TypeSpec::Number);
     }
-    if text == "cadena" || text == "string" {
+    if text == "cadena" {
         return Ok(TypeSpec::String);
     }
-    if text == "logico" || text == "booleano" || text == "boolean" {
+    if text == "logico" {
         return Ok(TypeSpec::Boolean);
     }
     if text.starts_with("vector ") || text.starts_with("matriz ") {
@@ -277,10 +236,21 @@ fn parse_type_spec_inner(
             "type nesting exceeds the 32-level limit",
         ));
     }
-    aliases.get(text).cloned().ok_or_else(|| {
-        let line = lines.get(cursor.saturating_sub(1)).map_or(1, |item| item.0);
-        diagnostic(line, 1, format!("unknown or unsupported SL type '{text}'"))
-    })
+    if let Some(spec) = aliases.get(text) {
+        return Ok(spec.clone());
+    }
+    let line = lines.get(cursor.saturating_sub(1)).map_or(1, |item| item.0);
+    let suggestion = match text {
+        "numeric" => Some("numerico"),
+        "string" => Some("cadena"),
+        "boolean" | "booleano" => Some("logico"),
+        _ => None,
+    };
+    let message = match suggestion {
+        Some(correct) => format!("unsupported SL type '{text}'; use '{correct}' instead"),
+        None => format!("unknown or unsupported SL type '{text}'"),
+    };
+    Err(diagnostic(line, 1, message))
 }
 
 pub(in crate::implementation::syntax) fn valid_identifier(name: &str) -> bool {

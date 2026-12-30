@@ -54,9 +54,19 @@ The paths below are the current Rust source inventory. Responsibility is grouped
 - `src/implementation/syntax/statements.rs`
 - `src/lib.rs`
 
+## Input switching
+
+Reset the input separator to a comma, clear buffered fields, and clear the EOF state only after `set_stdin` reports success. If it fails, preserve the current input state. The host must leave its active input unchanged on failure.
+
+## Character input
+
+With an empty input separator, preserve line breaks as individual characters. Normalize CRLF to LF and do not synthesize a line break at end of input. Nonempty separators retain the existing line-based field handling.
+
 ## Public API and host boundary
 
 The library surface and its host traits are defined in `src/lib.rs` and the modules it re-exports. Prefer the existing parse/check/execute entry points and host abstractions when embedding the interpreter. Host implementations may provide input, output, files, graphics, time, randomness, modules or other services only where the current API exposes them. Avoid global process state and keep host effects observable and testable.
+
+When the host cannot execute `runcmd`, the runtime returns `127` and reports the reason through `Host::on_warning`. The callback is silent by default. Hosts decide how to present or record warnings. A successful host response of `127` is preserved without a warning.
 
 The runtime calls `Host::check_stop` at each execution tick, including loop iterations without statements. It propagates a host error through `RuntimeError` and unwinds routine scopes. Source events remain in `Host::on_line`, which runs before located statements. The default stop check leaves existing hosts unchanged.
 
@@ -91,3 +101,37 @@ Use unit tests for local helpers and integration tests for language-visible beha
 - Keep parser, analyzer, runtime and CLI responsibilities distinct.
 - Keep the crate independently buildable with its declared dependencies; do not add a dependency for work already handled by the standard library without measured need.
 - Keep resource-heavy or nondeterministic host effects behind explicit interfaces and keep tests deterministic.
+
+## Numeric literal separators
+
+Accept `_` between digits in source literals, including fractional and exponent digits, following section 8 of the 2003 SL notes. Preserve original source ranges for editor inspection and remove separators only when converting the number. Potoo requires each separator to be between two digits. The notes do not give examples of repeated or trailing separators.
+
+## Loop exit
+
+`salir` exits the innermost `mientras`, `repetir...hasta`, or `desde` in the current program or subroutine. Validation rejects it outside a loop, including inside a subroutine called from a loop. The editor exposes it as a loop exit.
+
+## Subroutine declarations
+
+Accept `sub` and `subrutina` as equivalent declaration keywords, following the 2003 SL notes. The parser and editor inspection use the same header recognition.
+
+## Equality syntax
+
+Use `==` for equality in expressions, following table 11 of the SL book. The parser rejects `=` in comparisons and reports `==`. Keep `=` for assignments and declarations.
+
+## Inequality syntax
+
+The lexer accepts `<>` for inequality and rejects `!=` with a diagnostic suggesting `<>`, following table 11 of the SL book.
+
+## Logical syntax
+
+Use `and`, `or`, and `not` for logical operations. Following section 6 of the 2003 SL notes, `and` and `or` evaluate both operands, while `&&` and `||` short-circuit their right operand. Both forms have the same precedence as their word counterparts. Reject `!`, `&`, and `|`. Type-check both operands even when evaluation is skipped, including in constant expressions. Lowercase `y`, `o`, and `no` may be identifiers. Preserve the predefined constant `NO`. In source code, `true`, `false`, `verdadero`, and `falso` are identifiers. For `leer` input, accept `TRUE`, `SI`, `FALSE`, and `NO` regardless of letter case.
+
+## Built-in type names
+
+The type parser recognizes `numerico`, `cadena`, and `logico`. It reports the corresponding name for undeclared `numeric`, `string`, `boolean`, and `booleano`. User-defined types declared with `tipos` are resolved before reporting an unknown type. Keep the editor keyword catalog aligned with the built-in names.
+
+## Signed operands after binary operators
+
+Potoo requires parentheses around a unary sign immediately following a binary expression operator. For example, use `3 + (-2)` in place of `3 + -2`. A sign at the start of an expression, including an assignment value or a function argument, remains valid where the language supports it. Languages without expression grouping can use a separate variable for the signed value.
+
+This is a Potoo policy where the original reference permits the unparenthesized form. The original book uses `a ^ 2 * -b` on page 41. Potoo requires `a ^ 2 * (-b)`. Each interpreter owns its validation and diagnostic.

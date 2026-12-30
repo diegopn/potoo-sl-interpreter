@@ -2,15 +2,28 @@ use super::runtime::checks::validate_constant_reference_arguments;
 use super::runtime::targets::{target_from_expression, target_root_name, type_of_target};
 use super::*;
 
+mod call_argument_text;
+mod constant_conditions;
+pub use constant_conditions::{ConstantCondition, constant_conditions};
 mod declarations;
+mod editor_tokens;
+pub use editor_tokens::{EditorToken, EditorTokenKind, editor_tokens};
+mod editor_expression;
 mod expressions;
+pub use editor_expression::{EditorExpression, editor_expression};
 mod lexer;
 mod statements;
 mod validation;
 
+pub use call_argument_text::call_arguments as source_call_arguments;
 use declarations::*;
 use expressions::{ExprParser, is_word};
 use lexer::trim_source_line;
+
+fn routine_header(source: &str) -> Option<&str> {
+    let (word, rest) = source.split_once(char::is_whitespace)?;
+    matches!(word, "sub" | "subrutina").then(|| rest.trim_start())
+}
 
 struct Parser<'a> {
     lines: &'a [(usize, String)],
@@ -30,9 +43,57 @@ struct Parser<'a> {
     routines: HashMap<String, Routine>,
     scope_variables: HashSet<String>,
     scope_constants: HashSet<String>,
+    declarations: Option<Vec<(usize, SourceInfo)>>,
 }
 
 pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    parse_internal(source, false)
+}
+
+/// Parses source and retains declaration information for source inspection.
+pub fn parse_with_inspection(source: &str) -> Result<Program, Vec<Diagnostic>> {
+    parse_internal(source, true)
+}
+
+/// Returns names from declarations that can be parsed in an incomplete source.
+/// Each declaration is validated by the same parser used for complete programs.
+pub fn declared_names_in_partial_source(source: &str) -> Vec<String> {
+    if let Ok(program) = parse_with_inspection(source) {
+        return program.declared_names();
+    }
+    let Ok(source) = strip_block_comments(source) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    let mut main_started = false;
+    for raw in source.lines() {
+        let line = strip_line_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if is_word(line, "inicio") {
+            main_started = true;
+        }
+        let fragment = if routine_header(line).is_some() {
+            format!("inicio\nfin\n{line}\ninicio\nfin")
+        } else if !main_started {
+            format!("var\n{line}\ninicio\nfin")
+        } else {
+            continue;
+        };
+        if let Ok(program) = parse_with_inspection(&fragment) {
+            for name in program.declared_names() {
+                if seen.insert(name.clone()) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn parse_internal(source: &str, inspect: bool) -> Result<Program, Vec<Diagnostic>> {
     let mut lines = Vec::new();
     let mut source_columns = HashMap::new();
     let mut source_positions = HashMap::new();
@@ -133,6 +194,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
         type_aliases: HashMap::new(),
         routines: HashMap::new(),
         scope_variables: HashSet::new(),
+        declarations: inspect.then(Vec::new),
         scope_constants: HashSet::from([
             "TRUE".to_owned(),
             "FALSE".to_owned(),
@@ -163,7 +225,13 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
             cursor += 1;
             continue;
         }
-        if line.starts_with("programa ") {
+        if let Some(name) = line.strip_prefix("programa ") {
+            let column = parser.source_columns.get(&(line_number, line.clone())).copied().unwrap_or(1);
+            if let Some(declarations) = &mut parser.declarations {
+                let mut info = SourceInfo::new(SourceConstruct::Program, Some(name.trim().to_owned()));
+                info.column = column;
+                declarations.push((line_number, info));
+            }
             cursor += 1;
             continue;
         }
@@ -215,6 +283,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
             parser
                 .reserve_type(&TypeSpec::Number, 1, line_number)
                 .map_err(|error| vec![error])?;
+            parser.record_symbol(line_number, &line, name, &TypeSpec::Number, false);
             parser.variables.insert(name.to_owned(), Value::Number(0.0));
             parser.scope_variables.insert(name.to_owned());
             parser
@@ -261,7 +330,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
                     )]);
                 }
             }
-        } else if let Err(error) = parser.declare(names.trim(), type_spec, line_number) {
+        } else if let Err(error) = parser.declare(names.trim(), type_spec, line_number, &line) {
             return Err(vec![error]);
         }
         if !in_types {
@@ -300,7 +369,7 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
     parser.at += 1;
     while parser.at < parser.lines.len() {
         let (line, header) = parser.lines[parser.at].clone();
-        if !header.starts_with("subrutina ") {
+        if routine_header(&header).is_none() {
             return Err(vec![diagnostic(
                 line,
                 1,
@@ -309,6 +378,35 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
         }
         let routine = parser.routine(line, &header).map_err(|error| vec![error])?;
         let key = routine.name.to_owned();
+        let column = parser.source_columns.get(&(line, header.clone())).copied().unwrap_or(1);
+        if let Some(declarations) = &mut parser.declarations {
+            let mut info = SourceInfo::new(
+                if routine.returns_type.is_some() {
+                    SourceConstruct::Function
+                } else {
+                    SourceConstruct::Procedure
+                },
+                Some(key.clone()),
+            );
+            info.column = column;
+            info.parameters = routine
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    inspection::symbol(
+                        &parameter.name,
+                        &parameter.type_spec,
+                        false,
+                        parameter.by_reference,
+                    )
+                })
+                .collect();
+            info.return_type = routine
+                .returns_type
+                .as_ref()
+                .map(|spec| inspection::symbol("", spec, false, false).type_name);
+            declarations.push((line, info));
+        }
         if parser.routines.insert(key.clone(), routine).is_some() {
             return Err(vec![diagnostic(
                 line,
@@ -317,7 +415,10 @@ pub fn parse(source: &str) -> Result<Program, Vec<Diagnostic>> {
             )]);
         }
     }
+    let mut declarations = parser.declarations.unwrap_or_default();
+    declarations.sort_by_key(|(line, _)| *line);
     let program = Program {
+        declarations,
         variables: parser.variables,
         variable_types: parser.variable_types,
         constants: parser.constants,
@@ -532,17 +633,31 @@ fn strip_line_comment(line: &str) -> &str {
 }
 
 fn strip_block_comments(source: &str) -> Result<String, Vec<Diagnostic>> {
+    scan_source_regions(source, |_, _, _| {}, &|| false).expect("uncancelled scan")
+}
+
+// The same scanner supplies parser preprocessing and editor regions.
+pub(super) fn scan_source_regions(
+    source: &str,
+    mut region: impl FnMut(std::ops::Range<usize>, bool, bool),
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Result<String, Vec<Diagnostic>>> {
     let mut result = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
+    let mut chars = source.chars().enumerate().peekable();
     let (mut line, mut column) = (1, 1);
     let (mut block, mut quote, mut escaped, mut line_comment) = (None, None, false, false);
-    while let Some(c) = chars.next() {
+    let (mut block_start, mut quote_start, mut comment_start) = (0, 0, 0);
+    while let Some((offset, c)) = chars.next() {
+        if offset % 4096 == 0 && cancelled() {
+            return None;
+        }
         if let Some(start) = block {
-            if c == '*' && chars.peek() == Some(&'/') {
+            if c == '*' && chars.peek().is_some_and(|(_, next)| *next == '/') {
                 chars.next();
                 result.push_str("  ");
                 column += 2;
                 block = None;
+                region(block_start..offset + 2, false, true);
                 continue;
             }
             result.push(if c == '\n' { '\n' } else { ' ' });
@@ -556,16 +671,18 @@ fn strip_block_comments(source: &str) -> Result<String, Vec<Diagnostic>> {
             continue;
         }
         if !line_comment && quote.is_none() && c == '/' {
-            match chars.peek() {
+            match chars.peek().map(|(_, next)| *next) {
                 Some('*') => {
                     chars.next();
                     block = Some((line, column));
+                    block_start = offset;
                     result.push_str("  ");
                     column += 2;
                     continue;
                 }
                 Some('/') => {
                     line_comment = true;
+                    comment_start = offset;
                 }
                 _ => {}
             }
@@ -577,12 +694,20 @@ fn strip_block_comments(source: &str) -> Result<String, Vec<Diagnostic>> {
                 escaped = true;
             } else if c == delimiter {
                 quote = None;
+                region(quote_start..offset + 1, true, true);
             }
         } else if !line_comment && (c == '"' || c as u32 == 39) {
             quote = Some(c);
+            quote_start = offset;
         }
         result.push(c);
         if c == '\n' {
+            if line_comment {
+                region(comment_start..offset, false, false);
+            }
+            if quote.is_some() {
+                region(quote_start..offset, true, false);
+            }
             line += 1;
             column = 1;
             line_comment = false;
@@ -592,10 +717,22 @@ fn strip_block_comments(source: &str) -> Result<String, Vec<Diagnostic>> {
             column += 1;
         }
     }
+    let end = source.chars().count();
     if let Some((line, column)) = block {
-        return Err(vec![diagnostic(line, column, "unterminated block comment")]);
+        region(block_start..end, false, false);
+        return Some(Err(vec![diagnostic(
+            line,
+            column,
+            "unterminated block comment",
+        )]));
     }
-    Ok(result)
+    if line_comment {
+        region(comment_start..end, false, false);
+    }
+    if quote.is_some() {
+        region(quote_start..end, true, false);
+    }
+    Some(Ok(result))
 }
 
 fn statement_parts(line: &str) -> Vec<(usize, &str)> {

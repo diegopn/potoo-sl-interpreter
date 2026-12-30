@@ -77,6 +77,7 @@ pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
         column: 1,
         result: None,
         in_routine: false,
+        loop_depth: 0,
     };
     checker.initializers(&program.initializers)?;
     global = checker.variables.clone();
@@ -92,6 +93,7 @@ pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
         checker.variables = variables;
         checker.result = routine.returns_type.clone();
         checker.in_routine = true;
+        checker.loop_depth = 0;
         checker.initializers(&routine.initializers)?;
         checker.block(&routine.body)?;
     }
@@ -105,6 +107,7 @@ struct Checker<'a> {
     column: usize,
     result: Option<TypeSpec>,
     in_routine: bool,
+    loop_depth: usize,
 }
 
 impl Checker<'_> {
@@ -207,7 +210,7 @@ impl Checker<'_> {
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
                 match operator {
-                    Op::And | Op::Or => {
+                    Op::And | Op::Or | Op::ShortAnd | Op::ShortOr => {
                         self.require(&left, &Boolean)?;
                         self.require(&right, &Boolean)?;
                         Boolean
@@ -444,6 +447,13 @@ impl Checker<'_> {
         }
         Ok(())
     }
+    fn loop_body(&mut self, body: &[Stmt]) -> Result<(), Diagnostic> {
+        self.loop_depth += 1;
+        let result = self.block(body);
+        self.loop_depth -= 1;
+        result
+    }
+
     fn statement(&mut self, statement: &Stmt) -> Result<(), Diagnostic> {
         use TypeSpec::{Boolean, Number};
         match statement {
@@ -481,7 +491,7 @@ impl Checker<'_> {
             }
             Stmt::While(condition, body) | Stmt::Repeat(body, condition) => {
                 self.require(&self.expression(condition)?, &Boolean)?;
-                self.block(body)?;
+                self.loop_body(body)?;
             }
             Stmt::For(target, start, end, step, body) => {
                 if self.target(target)? != Number {
@@ -490,7 +500,7 @@ impl Checker<'_> {
                 for value in [start, end, step] {
                     self.require(&self.expression(value)?, &Number)?;
                 }
-                self.block(body)?;
+                self.loop_body(body)?;
             }
             Stmt::Dim(target, _, _, dimensions) => {
                 if !matches!(self.target(target)?, TypeSpec::Array(..)) {
@@ -503,6 +513,10 @@ impl Checker<'_> {
             Stmt::Call(name, args, _) => {
                 self.call(name, args)?;
             }
+            Stmt::ExitLoop if self.loop_depth == 0 => {
+                return Err(self.error("`salir` is only valid inside a loop"));
+            }
+            Stmt::ExitLoop => {}
             Stmt::Return(_) if !self.in_routine => {
                 return Err(self.error("retorna is only valid inside a subroutine"));
             }

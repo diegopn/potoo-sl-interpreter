@@ -40,6 +40,9 @@ pub trait Host {
         Ok(())
     }
 
+    /// Reports a nonfatal runtime warning to the embedding host.
+    fn on_warning(&mut self, _message: &str) {}
+
     /// Positional parameters supplied to the interpreted program.
     fn parameters(&self) -> Vec<String> {
         Vec::new()
@@ -141,6 +144,7 @@ impl<H: Host> Interpreter<H> {
         if !runtime.terminated {
             match outcome? {
                 Flow::Next | Flow::Terminate => {}
+                Flow::Break => return Err(runtime_error("`salir` used outside a loop")),
                 Flow::Return(_) => {
                     return Err(runtime_error("`retorna` used outside a subroutine"));
                 }
@@ -155,6 +159,7 @@ impl<H: Host> Interpreter<H> {
 
 enum Flow {
     Next,
+    Break,
     Terminate,
     Return(Option<Value>),
 }
@@ -254,8 +259,15 @@ pub(super) fn binary(left: Value, op: Op, right: Value) -> Result<Value, Runtime
                 _ => !ordering.is_lt(),
             }))
         }
-        And => Ok(Value::Boolean(boolean(left)? && boolean(right)?)),
-        Or => Ok(Value::Boolean(boolean(left)? || boolean(right)?)),
+        And | ShortAnd | Or | ShortOr => {
+            let left = boolean(left)?;
+            let right = boolean(right)?;
+            Ok(Value::Boolean(if matches!(op, And | ShortAnd) {
+                left && right
+            } else {
+                left || right
+            }))
+        }
     };
     match result {
         Ok(Value::Number(number)) if !number.is_finite() => {

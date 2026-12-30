@@ -393,6 +393,9 @@ impl Parser<'_> {
                 initial_value_from_spec(&element_type, line_number).map_err(|error| vec![error])?;
             return Ok(Stmt::Dim(target, default, shape, dimensions));
         }
+        if source == "salir" {
+            return Ok(Stmt::ExitLoop);
+        }
         if source == "retorna" || source.starts_with("retorna ") || source.starts_with("retorna(") {
             let expression = source["retorna".len()..].trim();
             return Ok(Stmt::Return(if expression.is_empty() {

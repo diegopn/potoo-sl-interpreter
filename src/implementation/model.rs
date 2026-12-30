@@ -84,6 +84,7 @@ pub(super) enum TypeSpec {
 
 #[derive(Clone, Debug)]
 pub struct Program {
+    pub(super) declarations: Vec<(usize, super::SourceInfo)>,
     pub(super) variables: HashMap<String, Value>,
     pub(super) variable_types: HashMap<String, TypeSpec>,
     pub(super) constants: HashSet<String>,
@@ -125,6 +126,7 @@ pub(super) enum Stmt {
     Dim(Target, Value, Vec<Option<usize>>, Vec<Expr>),
     Call(String, Vec<Expr>, usize),
     Return(Option<Expr>),
+    ExitLoop,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +175,8 @@ pub(super) enum Op {
     Ge,
     And,
     Or,
+    ShortAnd,
+    ShortOr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,7 +199,10 @@ pub(super) enum TokenKind {
     Slash,
     Percent,
     Caret,
+    Assign,
     Eq,
+    ShortAnd,
+    ShortOr,
     Ne,
     Lt,
     Le,
@@ -208,4 +215,5 @@ pub(super) enum TokenKind {
 pub(super) struct Token {
     pub(super) kind: TokenKind,
     pub(super) column: usize,
+    pub(super) end_column: usize,
 }

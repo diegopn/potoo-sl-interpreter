@@ -3,6 +3,24 @@ use super::runtime::{binary, boolean, number};
 use super::*;
 
 impl Parser<'_> {
+    pub(super) fn record_symbol(
+        &mut self,
+        line: usize,
+        source: &str,
+        name: &str,
+        spec: &TypeSpec,
+        is_constant: bool,
+    ) {
+        let column = self.source_columns.get(&(line, source.to_owned())).copied().unwrap_or(1);
+        if let Some(declarations) = &mut self.declarations {
+            let mut info = SourceInfo::new(SourceConstruct::VariableDeclaration, None);
+            info.column = column;
+            info.variables
+                .push(inspection::symbol(name, spec, is_constant, false));
+            declarations.push((line, info));
+        }
+    }
+
     pub(super) fn declare_constant(&mut self, source: &str, line: usize) -> Result<(), Diagnostic> {
         let (name, value, type_spec) = parse_constant_declaration(
             source,
@@ -12,6 +30,7 @@ impl Parser<'_> {
             &self.type_aliases,
         )?;
         self.reserve_type(&type_spec, 1, line)?;
+        self.record_symbol(line, source, &name, &type_spec, true);
         self.constant_values.insert(name.clone(), value.clone());
         self.variables.insert(name.clone(), value);
         self.variable_types.insert(name.clone(), type_spec);
@@ -25,6 +44,7 @@ impl Parser<'_> {
         names: &str,
         type_spec: TypeSpec,
         line: usize,
+        source: &str,
     ) -> Result<(), Diagnostic> {
         self.reserve_type(&type_spec, names.split(',').count(), line)?;
         let value = initial_value_from_spec(&type_spec, line)?;
@@ -43,6 +63,7 @@ impl Parser<'_> {
                     format!("duplicate declaration `{name}`"),
                 ));
             }
+            self.record_symbol(line, source, name, &type_spec, false);
             self.scope_variables.insert(name.to_owned());
             self.variable_types
                 .insert(name.to_owned(), type_spec.clone());
@@ -128,7 +149,7 @@ pub(super) fn assignment_position(source: &str) -> Option<usize> {
             match c {
                 '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
-                '=' if depth == 0 => {
+                _ if depth == 0 && source[i..].starts_with(crate::ASSIGNMENT_OPERATOR) => {
                     if source.as_bytes().get(i + 1) == Some(&b'=')
                         || i > 0 && matches!(source.as_bytes()[i - 1], b'<' | b'>' | b'=')
                     {
