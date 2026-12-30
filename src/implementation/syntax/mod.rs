@@ -226,9 +226,14 @@ fn parse_internal(source: &str, inspect: bool) -> Result<Program, Vec<Diagnostic
             continue;
         }
         if let Some(name) = line.strip_prefix("programa ") {
-            let column = parser.source_columns.get(&(line_number, line.clone())).copied().unwrap_or(1);
+            let column = parser
+                .source_columns
+                .get(&(line_number, line.clone()))
+                .copied()
+                .unwrap_or(1);
             if let Some(declarations) = &mut parser.declarations {
-                let mut info = SourceInfo::new(SourceConstruct::Program, Some(name.trim().to_owned()));
+                let mut info =
+                    SourceInfo::new(SourceConstruct::Program, Some(name.trim().to_owned()));
                 info.column = column;
                 declarations.push((line_number, info));
             }
@@ -378,7 +383,11 @@ fn parse_internal(source: &str, inspect: bool) -> Result<Program, Vec<Diagnostic
         }
         let routine = parser.routine(line, &header).map_err(|error| vec![error])?;
         let key = routine.name.to_owned();
-        let column = parser.source_columns.get(&(line, header.clone())).copied().unwrap_or(1);
+        let column = parser
+            .source_columns
+            .get(&(line, header.clone()))
+            .copied()
+            .unwrap_or(1);
         if let Some(declarations) = &mut parser.declarations {
             let mut info = SourceInfo::new(
                 if routine.returns_type.is_some() {

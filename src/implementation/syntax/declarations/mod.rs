@@ -11,7 +11,11 @@ impl Parser<'_> {
         spec: &TypeSpec,
         is_constant: bool,
     ) {
-        let column = self.source_columns.get(&(line, source.to_owned())).copied().unwrap_or(1);
+        let column = self
+            .source_columns
+            .get(&(line, source.to_owned()))
+            .copied()
+            .unwrap_or(1);
         if let Some(declarations) = &mut self.declarations {
             let mut info = SourceInfo::new(SourceConstruct::VariableDeclaration, None);
             info.column = column;

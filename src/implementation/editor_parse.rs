@@ -55,11 +55,16 @@ pub fn parse_for_editor(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Ed
         end = if line_start < end {
             line_start
         } else {
-            prefix[..line_start - 1].rfind('\n').map_or(0, |index| index + 1)
+            prefix[..line_start - 1]
+                .rfind('\n')
+                .map_or(0, |index| index + 1)
         };
         if end == 0 {
             break;
         }
     }
-    (!cancelled()).then_some(EditorParse { program: None, diagnostics })
+    (!cancelled()).then_some(EditorParse {
+        program: None,
+        diagnostics,
+    })
 }

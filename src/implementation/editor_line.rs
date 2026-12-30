@@ -63,10 +63,14 @@ fn symbol(item: SourceSymbol) -> EditorSymbol {
         type_name: item.type_name,
         is_constant: item.is_constant,
         by_reference: item.by_reference,
-        dimensions: item.dimensions.into_iter().map(|upper| EditorDimension {
-            lower_bound: Some(1),
-            upper_bound: upper.and_then(|n| i64::try_from(n).ok()),
-        }).collect(),
+        dimensions: item
+            .dimensions
+            .into_iter()
+            .map(|upper| EditorDimension {
+                lower_bound: Some(1),
+                upper_bound: upper.and_then(|n| i64::try_from(n).ok()),
+            })
+            .collect(),
         initializer: None,
     }
 }
@@ -95,9 +99,15 @@ pub fn editor_line(program: &Program, source: &str, line: usize) -> Option<Edito
             arguments: crate::source_call_arguments(source, line, info.column),
             library: None,
         })
-    } else { None };
+    } else {
+        None
+    };
     Some(EditorLineAnalysis {
-        line, column: info.column, construct, name: info.name, return_type: info.return_type,
+        line,
+        column: info.column,
+        construct,
+        name: info.name,
+        return_type: info.return_type,
         parameters: info.parameters.into_iter().map(symbol).collect(),
         variables: info.variables.into_iter().map(symbol).collect(),
         call,

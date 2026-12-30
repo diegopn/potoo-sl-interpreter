@@ -1,4 +1,4 @@
-use potoo_sl_interpreter::{parse_for_editor, parse_with_inspection, EditorConstruct, editor_line};
+use potoo_sl_interpreter::{EditorConstruct, editor_line, parse_for_editor, parse_with_inspection};
 
 #[test]
 fn keeps_original_diagnostics_and_validated_declarations() {
@@ -18,10 +18,13 @@ fn cancellation_stops_retries_and_valid_sources_are_unchanged() {
     use std::cell::Cell;
     let source = "programa demo\nvar\nx: numerico\ny: \ninicio\nfin";
     let checks = Cell::new(0);
-    assert!(parse_for_editor(source, &|| {
-        checks.set(checks.get() + 1);
-        checks.get() >= 3
-    }).is_none());
+    assert!(
+        parse_for_editor(source, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 3
+        })
+        .is_none()
+    );
     let valid = "programa demo\ninicio\nimprimir(1)\nfin";
     let result = parse_for_editor(valid, &|| false).unwrap();
     assert!(result.program.is_some());

@@ -49,7 +49,11 @@ pub fn editor_tokens(source: &str, cancelled: &dyn Fn() -> bool) -> Option<Vec<E
                 return None;
             }
             let kind = match token.kind {
-                TokenKind::Name(word) if super::super::language_info::LANGUAGE_KEYWORDS.contains(&word.as_str()) => EditorTokenKind::Keyword,
+                TokenKind::Name(word)
+                    if super::super::language_info::LANGUAGE_KEYWORDS.contains(&word.as_str()) =>
+                {
+                    EditorTokenKind::Keyword
+                }
                 TokenKind::Name(_) => EditorTokenKind::Identifier,
                 TokenKind::Number(_) => EditorTokenKind::Number,
                 _ => continue,

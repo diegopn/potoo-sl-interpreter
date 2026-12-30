@@ -1,4 +1,4 @@
-use potoo_sl_interpreter::{parse_with_inspection, editor_line, EditorConstruct};
+use potoo_sl_interpreter::{EditorConstruct, editor_line, parse_with_inspection};
 
 #[test]
 fn projects_native_columns_symbols_and_calls() {
@@ -10,6 +10,9 @@ fn projects_native_columns_symbols_and_calls() {
     let input = editor_line(&program, source, 5).unwrap();
     assert_eq!((input.column, input.construct), (5, EditorConstruct::Input));
     assert_eq!(input.call.unwrap().arguments, ["x"]);
-    assert_eq!(editor_line(&program, source, 6).unwrap().construct, EditorConstruct::Assignment);
+    assert_eq!(
+        editor_line(&program, source, 6).unwrap().construct,
+        EditorConstruct::Assignment
+    );
     assert!(editor_line(&program, source, 2).is_none());
 }
