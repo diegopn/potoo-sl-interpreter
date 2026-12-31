@@ -10,7 +10,19 @@ impl<H: Host> Runtime<'_, '_, H> {
             Expr::Number(n) => Ok(Value::Number(*n)),
             Expr::String(s) => Ok(Value::String(s.clone())),
             Expr::Boolean(b) => Ok(Value::Boolean(*b)),
-            Expr::Variable(name) => self.target_value(vars, &Target::Variable(name.clone())),
+            Expr::Variable(name) => {
+                if self
+                    .bindings
+                    .last()
+                    .is_some_and(|scope| scope.contains_key(name))
+                {
+                    self.target_value(vars, &Target::Variable(name.clone()))
+                } else {
+                    vars.get(name)
+                        .cloned()
+                        .ok_or_else(|| runtime_error(format!("undefined variable `{name}`")))
+                }
+            }
             Expr::Index(name, indices) => {
                 self.target_value(vars, &Target::Index(name.clone(), indices.clone()))
             }

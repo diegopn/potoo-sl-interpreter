@@ -14,13 +14,17 @@ pub struct EditorExpression {
 fn integer_range(text: &str) -> Option<std::ops::Range<usize>> {
     use super::super::model::TokenKind;
     let tokens = super::lexer::expression_tokens(text, 1).ok()?;
+    let mut characters = text.char_indices().peekable();
+    let mut column = 1;
     for token in tokens {
         if !matches!(token.kind, TokenKind::Number(_)) {
             continue;
         }
-        let Some((start, _)) = text.char_indices().nth(token.column.saturating_sub(1)) else {
-            continue;
-        };
+        while column < token.column {
+            characters.next()?;
+            column += 1;
+        }
+        let (start, _) = *characters.peek()?;
         let end = start + token.end_column - token.column;
         let literal = &text[start..end];
         if literal

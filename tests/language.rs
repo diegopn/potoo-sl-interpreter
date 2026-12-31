@@ -321,3 +321,19 @@ fn runcmd_reports_unavailable_commands_without_stopping_the_program() {
         }
     }
 }
+
+#[test]
+fn continued_and_separated_statements_keep_physical_unicode_columns() {
+    let source =
+        "programa prueba\nvar\nx: numerico\ninicio\nx=1 +\n   2; imprimir(\"ñ\"); x=4\nfin";
+    let program = parse(source).unwrap();
+    let mut interpreter = Interpreter::new(TraceHost::default());
+    interpreter.run(&program).unwrap();
+    let locations: Vec<_> = interpreter
+        .host()
+        .steps
+        .iter()
+        .map(|(line, column, _)| (*line, *column))
+        .collect();
+    assert_eq!(locations, [(5, 1), (6, 7), (6, 22)]);
+}

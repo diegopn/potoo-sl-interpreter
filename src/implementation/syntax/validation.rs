@@ -1,5 +1,7 @@
 use super::*;
-use crate::implementation::runtime::targets::{indexed_type, target_from_expression};
+use crate::implementation::runtime::targets::{
+    indexed_type, target_from_expression, type_of_target_with,
+};
 
 #[derive(Clone)]
 enum Type {
@@ -69,10 +71,10 @@ fn scalar(ty: &Type) -> Option<TypeSpec> {
 }
 
 pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
-    let mut global = program.variable_types.clone();
     let mut checker = Checker {
         program,
-        variables: global.clone(),
+        variables: program.variable_types.clone(),
+        global: None,
         line: 1,
         column: 1,
         result: None,
@@ -80,17 +82,18 @@ pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
         loop_depth: 0,
     };
     checker.initializers(&program.initializers)?;
-    global = checker.variables.clone();
     checker.block(&program.body)?;
+    let global = std::mem::take(&mut checker.variables);
+    checker.global = Some(&global);
     let mut routines: Vec<_> = program.routines.values().collect();
-    routines.sort_by_key(|routine| routine.name.clone());
+    routines.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     for routine in routines {
-        let mut variables = global.clone();
-        variables.extend(routine.local_types.clone());
+        checker.variables.clone_from(&routine.local_types);
         for parameter in &routine.parameters {
-            variables.insert(parameter.name.clone(), parameter.type_spec.clone());
+            checker
+                .variables
+                .insert(parameter.name.clone(), parameter.type_spec.clone());
         }
-        checker.variables = variables;
         checker.result = routine.returns_type.clone();
         checker.in_routine = true;
         checker.loop_depth = 0;
@@ -103,6 +106,7 @@ pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
 struct Checker<'a> {
     program: &'a Program,
     variables: HashMap<String, TypeSpec>,
+    global: Option<&'a HashMap<String, TypeSpec>>,
     line: usize,
     column: usize,
     result: Option<TypeSpec>,
@@ -111,6 +115,11 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
+    fn variable(&self, name: &str) -> Option<&TypeSpec> {
+        self.variables
+            .get(name)
+            .or_else(|| self.global.and_then(|global| global.get(name)))
+    }
     fn error(&self, message: impl Into<String>) -> Diagnostic {
         diagnostic(self.line, self.column, message)
     }
@@ -130,8 +139,7 @@ impl Checker<'_> {
                 self.variables.insert(name.clone(), spec);
             } else {
                 let spec = self
-                    .variables
-                    .get(name)
+                    .variable(name)
                     .ok_or_else(|| self.error(format!("undefined variable `{name}`")))?;
                 self.require(&ty, spec)?;
             }
@@ -153,7 +161,7 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        type_of_target(target, &self.variables)
+        type_of_target_with(target, &|name| self.variable(name).cloned())
             .ok_or_else(|| self.error("undefined or invalid assignment target"))
     }
     fn expression(&self, expression: &Expr) -> Result<Type, Diagnostic> {
@@ -163,8 +171,7 @@ impl Checker<'_> {
             Expr::String(_) => Text,
             Expr::Boolean(_) => Boolean,
             Expr::Variable(name) => self
-                .variables
-                .get(name)
+                .variable(name)
                 .cloned()
                 .ok_or_else(|| self.error(format!("undefined variable `{name}`")))?,
             Expr::Index(name, indices) => {

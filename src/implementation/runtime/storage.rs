@@ -64,6 +64,28 @@ impl<H: Host> Runtime<'_, '_, H> {
                 .cloned()
                 .ok_or_else(|| runtime_error(format!("undefined variable `{name}`"))),
             Target::Index(name, indices) => {
+                // Resolved indices have no side effects. Read array elements by reference.
+                if let Some(value @ Value::Array(_)) = vars.get(name) {
+                    let mut element = value;
+                    let mut resolved = true;
+                    for index in indices {
+                        let Expr::Number(number) = index else {
+                            resolved = false;
+                            break;
+                        };
+                        let position = to_index(*number)?;
+                        let Value::Array(items) = element else {
+                            resolved = false;
+                            break;
+                        };
+                        element = items.get(position - 1).ok_or_else(|| {
+                            runtime_error(format!("array index {position} out of bounds"))
+                        })?;
+                    }
+                    if resolved {
+                        return Ok(element.clone());
+                    }
+                }
                 let value = vars
                     .get(name)
                     .cloned()
@@ -114,7 +136,6 @@ impl<H: Host> Runtime<'_, '_, H> {
         replacement: Value,
     ) -> Result<(), RuntimeError> {
         self.reject_constant_write(target)?;
-        let mut types = HashMap::new();
         let name =
             target_root_name(target).ok_or_else(|| runtime_error("invalid assignment target"))?;
         let spec = self
@@ -123,10 +144,14 @@ impl<H: Host> Runtime<'_, '_, H> {
             .and_then(|scope| scope.get(name))
             .or_else(|| self.global_types.get(name))
             .ok_or_else(|| runtime_error(format!("undefined variable `{name}`")))?;
-        types.insert(name.to_owned(), spec.clone());
-        let spec = type_of_target(target, &types)
-            .ok_or_else(|| runtime_error("invalid assignment target"))?;
-        let replacement = coerce_to_spec(&spec, replacement)?;
+        let replacement = if matches!(target, Target::Variable(_)) {
+            coerce_to_spec(spec, replacement)?
+        } else {
+            let types = HashMap::from([(name.to_owned(), spec.clone())]);
+            let spec = type_of_target(target, &types)
+                .ok_or_else(|| runtime_error("invalid assignment target"))?;
+            coerce_to_spec(&spec, replacement)?
+        };
         let target = self.resolve_target(vars, target)?;
         self.write_resolved(vars, &target, replacement)
     }
@@ -191,14 +216,14 @@ impl<H: Host> Runtime<'_, '_, H> {
         match target {
             Target::Variable(name) => {
                 let current = vars
-                    .get(name)
-                    .cloned()
+                    .get_mut(name)
                     .ok_or_else(|| runtime_error(format!("undefined variable `{name}`")))?;
-                vars.insert(name.clone(), coerce_like(&current, replacement)?);
+                *current = coerce_like(current, replacement)?;
                 Ok(())
             }
             Target::Index(name, indices) => {
-                if let Some(Value::String(text)) = vars.get(name).cloned() {
+                if let Some(Value::String(text)) = vars.get(name) {
+                    let text = text.clone();
                     if indices.len() != 1 {
                         return Err(runtime_error("a string index takes one position"));
                     }

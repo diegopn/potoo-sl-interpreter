@@ -102,51 +102,65 @@ fn parse_internal(source: &str, inspect: bool) -> Result<Program, Vec<Diagnostic
     for (index, raw) in source.lines().enumerate() {
         let code = strip_line_comment(raw);
         let line_number = index + 1;
-        let (_line, combined, positions) =
-            if let Some((line, mut text, mut positions)) = pending.take() {
-                text.push(' ');
-                positions.push(Span {
-                    line: line_number,
-                    column: 1,
-                });
-                let leading = code.chars().take_while(|c| c.is_whitespace()).count();
-                text.push_str(code.trim());
-                positions.extend(code.trim().chars().enumerate().map(|(column, _)| Span {
-                    line: line_number,
-                    column: leading + column + 1,
-                }));
-                (line, text, positions)
-            } else {
-                let positions = code
-                    .chars()
-                    .enumerate()
-                    .map(|(column, _)| Span {
-                        line: line_number,
-                        column: column + 1,
-                    })
-                    .collect();
-                (line_number, code.to_owned(), positions)
-            };
+        let (combined, positions) = if let Some((_, mut text, mut positions)) = pending.take() {
+            text.push(' ');
+            positions.push(Span {
+                line: line_number,
+                column: 1,
+            });
+            let leading = code.chars().take_while(|c| c.is_whitespace()).count();
+            text.push_str(code.trim());
+            positions.extend(code.trim().chars().enumerate().map(|(column, _)| Span {
+                line: line_number,
+                column: leading + column + 1,
+            }));
+            (std::borrow::Cow::Owned(text), Some(positions))
+        } else {
+            (std::borrow::Cow::Borrowed(code), None)
+        };
         let parts = statement_parts(&combined);
         let count = parts.len();
+        let (mut previous_offset, mut previous_column) = (0, 0);
         for (part_index, (offset, part)) in parts.into_iter().enumerate() {
             let text = trim_source_line(part);
             if text.is_empty() {
                 continue;
             }
-            let start = combined[..offset].chars().count()
-                + part[..part.find(text).unwrap_or(0)].chars().count();
+            previous_column += combined[previous_offset..offset].chars().count();
+            previous_offset = offset;
+            let start = previous_column + part[..part.find(text).unwrap_or(0)].chars().count();
             let end = start + text.chars().count();
-            let spans = positions[start..end].to_vec();
-            let first = spans[0];
+            let first = positions.as_ref().map_or(
+                Span {
+                    line: line_number,
+                    column: start + 1,
+                },
+                |positions| positions[start],
+            );
+            let spans = || {
+                positions.as_ref().map_or_else(
+                    || {
+                        (start..end)
+                            .map(|column| Span {
+                                line: line_number,
+                                column: column + 1,
+                            })
+                            .collect()
+                    },
+                    |positions| positions[start..end].to_vec(),
+                )
+            };
             if part_index + 1 == count && needs_continuation(text) {
-                pending = Some((first.line, text.to_owned(), spans));
+                pending = Some((first.line, text.to_owned(), spans()));
                 continue;
             }
             let key = (first.line, text.to_owned());
             source_columns.insert(key.clone(), first.column);
-            if spans.last().is_some_and(|last| last.line != first.line) {
-                source_positions.insert(key, spans);
+            if positions
+                .as_ref()
+                .is_some_and(|positions| positions[end - 1].line != first.line)
+            {
+                source_positions.insert(key, spans());
             }
             lines.push((first.line, text.to_owned()));
         }
