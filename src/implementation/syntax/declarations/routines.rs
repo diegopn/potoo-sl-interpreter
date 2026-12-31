@@ -43,13 +43,23 @@ impl Parser<'_> {
                 &self.scope_constants,
             )?)
         };
-        let saved_constant_values = self.constant_values.clone();
-        let saved_scope = self.scope_variables.clone();
-        let saved_constants = self.scope_constants.clone();
-        let previous_shapes = self.array_shapes.clone();
-        let previous_defaults = self.array_defaults.clone();
-        let previous_variable_types = self.variable_types.clone();
-        let previous_types = self.type_aliases.clone();
+        // A routine without parameters or declarations cannot change these maps.
+        let has_scope_changes = !rest[open + 1..close].trim().is_empty()
+            || self
+                .lines
+                .get(self.at + 1)
+                .is_none_or(|(_, line)| !is_word(line, "inicio"));
+        let saved_scope = has_scope_changes.then(|| {
+            (
+                self.constant_values.clone(),
+                self.scope_variables.clone(),
+                self.scope_constants.clone(),
+                self.array_shapes.clone(),
+                self.array_defaults.clone(),
+                self.variable_types.clone(),
+                self.type_aliases.clone(),
+            )
+        });
         let parameters = self.routine_parameters(line, &rest[open + 1..close], open + 1)?;
         self.at += 1;
         let parsed_body = self.routine_body(line, &parameters)?;
@@ -62,13 +72,16 @@ impl Parser<'_> {
                     .map(|spec| (name.clone(), spec.clone()))
             })
             .collect();
-        self.constant_values = saved_constant_values;
-        self.scope_variables = saved_scope;
-        self.scope_constants = saved_constants;
-        self.array_shapes = previous_shapes;
-        self.array_defaults = previous_defaults;
-        self.variable_types = previous_variable_types;
-        self.type_aliases = previous_types;
+        if let Some((values, variables, constants, shapes, defaults, types, aliases)) = saved_scope
+        {
+            self.constant_values = values;
+            self.scope_variables = variables;
+            self.scope_constants = constants;
+            self.array_shapes = shapes;
+            self.array_defaults = defaults;
+            self.variable_types = types;
+            self.type_aliases = aliases;
+        }
         Ok(Routine {
             name,
             parameters,

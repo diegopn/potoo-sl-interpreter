@@ -277,3 +277,16 @@ imprimir(x,":",strlen(s),":",ord("ñ"),":",ascii(241),":",1 <> 2)"#,
     assert_eq!(run(&source, &[]).unwrap().output, "2:2:241:ñ:TRUE");
     assert!(run(&main_program("", r#"imprimir(ord("🙂"))"#, ""), &[]).is_err());
 }
+
+#[test]
+fn indexed_reads_preserve_nested_values_and_index_effects() {
+    let source = main_program(
+        "var\nm: matriz [2,2] numerico\ni: numerico",
+        r#"i=1
+m[1,2]=7
+m[2,1]=9
+imprimir(m[indice(i),2],":",m[2,1],":",i)"#,
+        "subrutina indice(ref n: numerico) retorna numerico\ninicio\nn=n+1\nretorna n-1\nfin",
+    );
+    assert_eq!(run(&source, &[]).unwrap().output, "7:9:2");
+}

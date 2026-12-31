@@ -32,13 +32,17 @@ pub(in crate::implementation) fn type_of_target(
     target: &Target,
     variables: &HashMap<String, TypeSpec>,
 ) -> Option<TypeSpec> {
+    type_of_target_with(target, &|name| variables.get(name).cloned())
+}
+
+pub(in crate::implementation) fn type_of_target_with(
+    target: &Target,
+    lookup: &impl Fn(&str) -> Option<TypeSpec>,
+) -> Option<TypeSpec> {
     match target {
-        Target::Variable(name) => variables.get(name).cloned(),
-        Target::Index(name, indices) => {
-            let base = variables.get(name)?;
-            indexed_type(base.clone(), indices.len())
-        }
-        Target::Field(base, field) => match type_of_target(base, variables)? {
+        Target::Variable(name) => lookup(name),
+        Target::Index(name, indices) => indexed_type(lookup(name)?, indices.len()),
+        Target::Field(base, field) => match type_of_target_with(base, lookup)? {
             TypeSpec::Record(fields) => fields
                 .into_iter()
                 .find(|(name, _)| name == field)
@@ -46,7 +50,7 @@ pub(in crate::implementation) fn type_of_target(
             _ => None,
         },
         Target::NestedIndex(base, indices) => {
-            indexed_type(type_of_target(base, variables)?, indices.len())
+            indexed_type(type_of_target_with(base, lookup)?, indices.len())
         }
     }
 }

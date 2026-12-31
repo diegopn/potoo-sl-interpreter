@@ -4,30 +4,33 @@ pub(in crate::implementation) fn validate_constant_reference_arguments(
     program: &Program,
 ) -> Result<(), Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
+    let globals = |name: &str| program.constants.contains(name);
     check_block_constant_reference_arguments(
         &program.body,
-        &program.constants,
+        &globals,
         &program.routines,
         &mut diagnostics,
     );
     for (_, expression, _) in &program.initializers {
         check_expr_constant_reference_arguments(
             expression,
-            &program.constants,
+            &globals,
             &program.routines,
             &mut diagnostics,
         );
     }
     for routine in program.routines.values() {
-        let mut constants = program.constants.clone();
-        for name in routine
-            .locals
-            .keys()
-            .chain(routine.parameters.iter().map(|parameter| &parameter.name))
-        {
-            constants.remove(name);
-        }
-        constants.extend(routine.constants.iter().cloned());
+        let parameters: HashSet<&str> = routine
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        let constants = |name: &str| {
+            routine.constants.contains(name)
+                || (program.constants.contains(name)
+                    && !routine.locals.contains_key(name)
+                    && !parameters.contains(name))
+        };
         for (_, expression, _) in &routine.initializers {
             check_expr_constant_reference_arguments(
                 expression,
@@ -52,7 +55,7 @@ pub(in crate::implementation) fn validate_constant_reference_arguments(
 
 pub(super) fn check_block_constant_reference_arguments(
     statements: &[Stmt],
-    constants: &HashSet<String>,
+    constants: &dyn Fn(&str) -> bool,
     routines: &HashMap<String, Routine>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -180,7 +183,7 @@ pub(super) fn check_block_constant_reference_arguments(
 
 pub(super) fn check_expr_constant_reference_arguments(
     expression: &Expr,
-    constants: &HashSet<String>,
+    constants: &dyn Fn(&str) -> bool,
     routines: &HashMap<String, Routine>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -240,35 +243,28 @@ pub(super) fn check_constant_reference_call(
     name: &str,
     arguments: &[Expr],
     line: usize,
-    constants: &HashSet<String>,
+    constants: &dyn Fn(&str) -> bool,
     routines: &HashMap<String, Routine>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let reference_positions = if let Some(routine) = routines.get(name) {
-        routine
-            .parameters
-            .iter()
-            .enumerate()
-            .filter_map(|(index, parameter)| parameter.by_reference.then_some(index))
-            .collect::<Vec<_>>()
-    } else {
-        match name {
-            "inc" | "dec" => vec![0],
-            "swap" | "intercambiar" | "get_color" | "get_curpos" | "get_scrsize" => {
-                vec![0, 1]
-            }
-            _ => Vec::new(),
+    let routine = routines.get(name);
+    for (index, argument) in arguments.iter().enumerate() {
+        let by_reference = match routine {
+            Some(routine) => routine
+                .parameters
+                .get(index)
+                .is_some_and(|p| p.by_reference),
+            None => match name {
+                "inc" | "dec" => index == 0,
+                "swap" | "intercambiar" | "get_color" | "get_curpos" | "get_scrsize" => index < 2,
+                _ => false,
+            },
+        };
+        if !by_reference {
+            continue;
         }
-    };
-    for index in reference_positions {
-        let Some(argument) = arguments.get(index) else {
-            continue;
-        };
-        let Ok(target) = expression_target(argument) else {
-            continue;
-        };
-        if let Some(constant) = target_root_name(&target)
-            && constants.contains(constant)
+        if let Some(constant) = expression_root_name(argument)
+            && constants(constant)
         {
             diagnostics.push(diagnostic(
                 line,
@@ -276,5 +272,13 @@ pub(super) fn check_constant_reference_call(
                 format!("constant `{constant}` cannot be passed to a ref parameter"),
             ));
         }
+    }
+}
+
+fn expression_root_name(expression: &Expr) -> Option<&str> {
+    match expression {
+        Expr::Variable(name) | Expr::Index(name, _) => Some(name),
+        Expr::Field(base, _) | Expr::NestedIndex(base, _) => expression_root_name(base),
+        _ => None,
     }
 }

@@ -36,3 +36,34 @@ fn selects_native_statements_without_losing_original_text() {
     assert!(editor_expression(source, 0, 0).is_none());
     assert!(editor_expression("incompleto", 1, 1).is_none());
 }
+
+#[test]
+fn positions_after_unicode_and_separated_statements_remain_scalar_columns() {
+    let source =
+        "programa aula\nvar\nx: numerico\ninicio\nimprimir(\"ação🙂\"); x=42; imprimir(x)\nfin";
+    let (line, column) = selected(source, "x=42");
+    let result = editor_expression(source, line, column).expect("assignment");
+    assert_eq!(result.target.as_deref(), Some("x"));
+    assert_eq!(result.text.as_deref(), Some("42"));
+    assert_eq!(result.integer_range, Some(0..2));
+    let (line, column) = selected(source, "imprimir(x)");
+    assert_eq!(
+        editor_expression(source, line, column)
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("x")
+    );
+}
+
+#[test]
+fn integer_range_skips_decimals_after_unicode() {
+    let source = format!(
+        "programa aula\ninicio\nimprimir(\"ação\", {}42)\nfin",
+        "1.5, ".repeat(4_000)
+    );
+    let result = editor_expression(&source, 3, 1).expect("output");
+    let text = result.text.as_deref().unwrap();
+    let range = result.integer_range.unwrap();
+    assert_eq!(&text[range], "42");
+}

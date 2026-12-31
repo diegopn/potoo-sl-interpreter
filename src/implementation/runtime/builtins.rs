@@ -8,16 +8,15 @@ impl<H: Host> Runtime<'_, '_, H> {
         name: &str,
         args: &[Expr],
     ) -> Result<BuiltinCall, RuntimeError> {
-        let key = name.to_owned();
-        if !BUILTIN_FUNCTIONS.contains(&key.as_str()) {
+        if !BUILTIN_FUNCTIONS.contains(&name) {
             return Ok(BuiltinCall::NotBuiltin);
         }
 
-        if matches!(key.as_str(), "inc" | "dec" | "swap" | "intercambiar") {
-            return self.call_mutating_builtin(vars, &key, args);
+        if matches!(name, "inc" | "dec" | "swap" | "intercambiar") {
+            return self.call_mutating_builtin(vars, name, args);
         }
 
-        if key == "ifval" {
+        if name == "ifval" {
             if args.len() != 3 {
                 return Err(runtime_error("`ifval` expects three arguments"));
             }
@@ -26,21 +25,21 @@ impl<H: Host> Runtime<'_, '_, H> {
             return Ok(BuiltinCall::Function(value));
         }
 
-        if matches!(key.as_str(), "get_ifs" | "set_ifs" | "get_ofs" | "set_ofs") {
-            if let Some(call) = self.call_runtime_environment_builtin(vars, &key, args)? {
+        if matches!(name, "get_ifs" | "set_ifs" | "get_ofs" | "set_ofs") {
+            if let Some(call) = self.call_runtime_environment_builtin(vars, name, args)? {
                 return Ok(call);
             }
         }
 
-        if is_environment_builtin(&key) {
-            return self.call_environment_builtin(vars, &key, args);
+        if is_environment_builtin(name) {
+            return self.call_environment_builtin(vars, name, args);
         }
 
         let values = args
             .iter()
             .map(|expr| self.evaluate(vars, expr))
             .collect::<Result<Vec<_>, _>>()?;
-        let value = match key.as_str() {
+        let value = match name {
             "abs" if values.len() == 1 => Value::Number(number(values[0].clone())?.abs()),
             "sqrt" if values.len() == 1 => {
                 let n = number(values[0].clone())?;
@@ -167,7 +166,7 @@ impl<H: Host> Runtime<'_, '_, H> {
             }
             "max" | "min" if values.len() == 2 => {
                 let ordering = compare_simple_values(&values[0], &values[1])?;
-                let choose_left = if key == "max" {
+                let choose_left = if name == "max" {
                     ordering.is_ge()
                 } else {
                     ordering.is_le()
